@@ -1,9 +1,11 @@
 import pandas as pd
 
-def execute(df: pd.DataFrame) -> pd.DataFrame:
+from algortihms.common import pick
+
+def execute(df: pd.DataFrame, columns=None) -> pd.DataFrame:
     cleaned_df = df.copy()
 
-    numeric_columns = cleaned_df.select_dtypes(include=["number"]).columns
-
-    for column in numeric_columns:
+    for column in pick(cleaned_df, columns, "number"):
         cleaned_df[column] = cleaned_df[column].fillna(cleaned_df[column].median())
+
+    return cleaned_df

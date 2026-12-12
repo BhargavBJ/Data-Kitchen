@@ -1,12 +1,22 @@
-from data_store.mongo_connection import *
-from engine.process_dataset import process_dataset
-def save_dataset(file_name):
-    dataset = process_dataset(file_name)
-    collection = get_clean_db()
-    records = dataset.to_dict(orient= 'records')
-    if records:
-        collection.insert_many(records)
-    print(f'{len(records)} documents saved')
+from data_store.ingest_raw import save_raw
+from data_store.save_processed import save_processed
+from engine.execute_algorithms import DEFAULT_STEPS, execute_algorithms
+from engine.get_dataset import get_dataset
+from engine.preview import parse_args
+
+def save_dataset(source, steps=DEFAULT_STEPS):
+    """Store the cleaned dataset in MongoDB, plus the raw one for local files.
+
+    Kaggle originals are not kept: they can always be downloaded again.
+    """
+    raw = get_dataset(source)
+    cleaned = execute_algorithms(raw, steps)
+    raw_count = 0 if str(source).startswith("kaggle:") else save_raw(raw)
+    clean_count = save_processed(cleaned)
+    print(f'{raw_count} raw and {clean_count} cleaned documents saved')
+    return raw_count, clean_count
 
 
-save_dataset(r"sources\csv\customers.csv")
+if __name__ == "__main__":
+    args = parse_args()
+    save_dataset(args.source, args.steps)

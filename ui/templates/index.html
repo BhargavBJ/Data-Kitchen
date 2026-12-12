@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Data Kitchen</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo-light.png') }}">
+  <script>
+    // Set the theme before the page paints, to avoid a flash of the wrong one.
+    let saved;
+    try { saved = localStorage.getItem("theme"); } catch (e) {}
+    document.documentElement.dataset.theme =
+      saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <div class="light" id="l1"></div><div class="light" id="l2"></div><div class="light" id="l3"></div>
+  <div id="loader" hidden><i></i></div>
+  <canvas id="embers" aria-hidden="true"></canvas>
+
+  <main id="rig">
+    <section class="zone" data-step="1" tabindex="0" aria-label="Ingredients">
+      <div class="intro"><em>ONE</em><h2>Ingredients</h2><p>Bring your raw data</p><span class="state" id="state-1"></span></div>
+      <div class="body" inert>
+        <h3>Ingredients</h3>
+        <p class="sub" id="kind-question">First, what kind of data are you bringing?</p>
+        <div id="kinds">
+          <button type="button" class="kind" data-kind="tables" aria-pressed="false"><strong>Tables</strong><span>CSV and Excel</span></button>
+          <button type="button" class="kind" data-kind="images" aria-pressed="false"><strong>Images</strong><span>Training datasets</span></button>
+          <button type="button" class="kind" data-kind="text" aria-pressed="false"><strong>Text</strong><span>Text files, line by line</span></button>
+          <button type="button" class="kind" data-kind="audio" aria-pressed="false"><strong>Audio</strong><span>File details only</span></button>
+          <button type="button" class="kind" data-kind="video" aria-pressed="false"><strong>Video</strong><span>File details only</span></button>
+        </div>
+        <div id="sources" hidden>
+        <div class="two">
+          <label class="soft drop" id="zone">
+            <input type="file" id="file" multiple>
+            <span class="orb">↥</span>
+            <strong id="file-name">Drop files here or click to browse</strong>
+            <span class="muted small" id="drop-hint"></span>
+          </label>
+          <div class="soft">
+            <label class="field">Kaggle dataset
+              <input type="text" id="kaggle" placeholder="owner/dataset-name or link">
+            </label>
+            <div class="actions start">
+              <button type="button" class="btn" id="list-files">Show files</button>
+              <button type="button" class="btn" id="load-kaggle">Load dataset</button>
+            </div>
+            <div id="file-picker" class="field" hidden>Files to load (tap to leave one out)<div class="chips" id="kaggle-files"></div></div>
+            <details class="plain">
+              <summary>Kaggle API key (optional)</summary>
+              <p class="muted small">Public datasets work without one. Create a token at
+                <a href="https://www.kaggle.com/settings" target="_blank" rel="noopener">kaggle.com/settings</a>.
+                It is sent only to Kaggle and never stored.</p>
+              <label class="field">Username <input type="text" id="username" autocomplete="off"></label>
+              <label class="field">API key or token <input type="password" id="key" autocomplete="off"></label>
+              <button type="button" class="btn" id="verify-key">Test key</button>
+            </details>
+          </div>
+        </div>
+        <div class="actions start" id="folder-row" hidden>
+          <button type="button" class="btn" id="pick-folder">Choose a folder</button>
+          <span class="muted small">Sub-folder names become the class labels.</span>
+          <input type="file" id="folder" webkitdirectory multiple hidden>
+        </div>
+        <div class="soft combine" id="found" hidden><strong id="found-title"></strong><div class="table-wrap"><table id="classes"></table></div></div>
+        <div class="soft combine" id="combine" hidden>
+          <strong id="combine-title"></strong>
+          <p class="muted small" id="combine-hint"></p>
+          <div class="chips" id="modes">
+            <button type="button" class="chip" data-mode="separate" aria-pressed="true">Keep separate</button>
+            <button type="button" class="chip" data-mode="stack" aria-pressed="false">Stack into one table</button>
+            <button type="button" class="chip" data-mode="join" aria-pressed="false">Join on a column</button>
+          </div>
+          <div id="join-options" hidden>
+            <p class="muted small">Files to join. The first one you pick leads.</p>
+            <div class="chips" id="join-files"></div>
+            <div class="two">
+            <label class="field">Matching column <select id="join-key"></select></label>
+            <label class="field">Keep
+              <select id="join-how">
+                <option value="left">every row of the leading file</option>
+                <option value="inner">only rows found in all files</option>
+                <option value="outer">every row of every file</option>
+              </select>
+            </label>
+            </div>
+          </div>
+          <div class="table-wrap"><table id="files"></table></div>
+        </div>
+        </div>
+        <div class="actions"><button type="button" class="btn main" id="to-recipe" disabled>Choose the recipe →</button></div>
+      </div>
+    </section>
+
+    <section class="zone" data-step="2" tabindex="0" aria-label="Recipe">
+      <div class="intro"><em>TWO</em><h2>Recipe</h2><p>Choose how to clean it</p><span class="state" id="state-2"></span></div>
+      <div class="body" inert>
+        <h3>Recipe</h3>
+        <p class="sub"><span id="step-count" data-tables="{{ count }}" data-images="{{ image_count }}"></span> steps to pick from. They run in the order shown on the right.</p>
+        <div class="soft suggest" id="suggest" hidden>
+          <span id="suggested" class="small"></span>
+          <button type="button" class="btn" id="apply-suggested">Select recommended</button>
+        </div>
+        <div class="cols">
+          <div>
+            <input type="search" id="search" placeholder="Search steps">
+            {% for family, family_groups in [("tables", groups), ("images", image_groups)] %}
+            {% for group, steps in family_groups.items() %}
+            <details class="group" data-family="{{ family }}">
+              <summary>{{ group }}<span class="badge" hidden></span></summary>
+              <div class="chips">
+                {% for step in steps %}
+                <button type="button" class="chip" aria-pressed="false" data-name="{{ step.name }}" title="{{ step.description }}">{{ step.label }}</button>
+                {% endfor %}
+              </div>
+            </details>
+            {% endfor %}
+            {% endfor %}
+            <details class="group" id="custom" data-family="tables">
+              <summary>Your own step</summary>
+              <p class="muted small">Write Python that changes a pandas table. <b>pd</b> and <b>np</b> are ready to use.
+                It runs on this computer with your permissions, so only paste code you trust.</p>
+              <label class="field">Name <input type="text" id="custom-title" placeholder="My step"></label>
+              <label class="field">Code
+                <textarea id="custom-code" rows="7" spellcheck="false">def clean(df):
+    return df</textarea>
+              </label>
+              <button type="button" class="btn" id="add-custom">Add to recipe</button>
+            </details>
+          </div>
+          <div class="soft">
+            <strong>Order of execution</strong>
+            <ol id="order"></ol>
+          </div>
+        </div>
+        <div class="actions sticky">
+          <button type="button" class="btn" id="clear">Clear all</button>
+          <button type="button" class="btn main" id="done">Done</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="zone" data-step="3" tabindex="0" aria-label="Serve">
+      <div class="intro"><em>THREE</em><h2>Serve</h2><p>Taste, download, store</p><span class="state" id="state-3"></span></div>
+      <div class="body" inert>
+        <h3>Serve</h3>
+        <div id="nothing">
+          <p class="sub">Nothing has been cooked yet. Add your ingredients, pick a recipe, then tap the cube.</p>
+        </div>
+        <div id="served" hidden>
+          <p class="sub" id="served-summary"></p>
+          <div class="chips" id="picker"></div>
+          <div class="stats" id="stats"></div>
+          <div class="two" id="tables-view">
+            <div class="soft"><div class="head"><strong>Original</strong><span class="muted small" id="raw-note"></span></div><div class="table-wrap"><table id="raw-table"></table></div></div>
+            <div class="soft"><div class="head"><strong>Cleaned</strong><span class="muted small" id="cleaned-note"></span></div><div class="table-wrap"><table id="cleaned-table"></table></div></div>
+          </div>
+          <div id="images-view" hidden>
+            <div class="soft"><div class="table-wrap"><table id="class-counts"></table></div></div>
+            <div class="soft gallery"><div class="head"><strong>Original</strong></div><div class="shots" id="shots-originals"></div></div>
+            <div class="soft gallery"><div class="head"><strong>Cleaned</strong></div><div class="shots" id="shots-cleaned"></div></div>
+            <div class="soft gallery" id="removed-box"><div class="head"><strong>Removed</strong><span class="muted small" id="removed-note"></span></div><div class="shots" id="shots-removed"></div></div>
+            <p class="muted small" id="arrays-note"></p>
+          </div>
+          <div class="actions start"><button type="button" class="btn main" id="download">Download CSV</button></div>
+          <details class="group"><summary>Steps applied</summary><ol id="report"></ol></details>
+          <details class="group" id="profile-box"><summary>Column details of the original</summary><div class="table-wrap"><table id="profile"></table></div></details>
+          <div class="soft pantry">
+            <strong>Store in the pantry (MongoDB)</strong>
+            <p class="muted small">Fill either or both links. Leave them empty to use the setting in .env.<span id="mongo-images" hidden> For images, the labels and measurements are stored; the pictures stay in the zip.</span></p>
+            <div class="two">
+              <label class="field">Local link <input type="text" id="local-uri" placeholder="mongodb://localhost:27017" autocomplete="off"></label>
+              <label class="field">Cloud link <input type="password" id="cloud-uri" placeholder="mongodb+srv://user:password@cluster/..." autocomplete="off"></label>
+            </div>
+            <label class="field">Collection (optional) <input type="text" id="collection" placeholder="default from .env"></label>
+            <div class="actions start">
+              <button type="button" class="btn" id="test-mongo">Test connection</button>
+              <button type="button" class="btn main" id="save">Save to MongoDB</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <canvas id="cube" aria-hidden="true"></canvas>
+  <button type="button" id="hit" aria-label="The data cube"></button>
+  <div id="say" aria-live="polite"><h1 id="title"></h1><p id="subtitle"></p></div>
+
+  <div class="brand">
+    <img class="only-dark" src="{{ url_for('static', filename='logo-dark.png') }}" alt="">
+    <img class="only-light" src="{{ url_for('static', filename='logo-light.png') }}" alt="">
+    <span>Data Kitchen</span>
+  </div>
+  <div class="tools">
+    <button type="button" id="home">← Back to the kitchen</button>
+    <button type="button" id="theme-toggle"><span class="only-light">Dark</span><span class="only-dark">Light</span></button>
+  </div>
+  <p id="status" role="status" hidden></p>
+
+  <script type="application/json" id="recipes">{{ [groups, image_groups]|tojson }}</script>
+  <script type="application/json" id="accept">{{ accept|tojson }}</script>
+  <script src="{{ url_for('static', filename='vendor/anime.min.js') }}"></script>
+  <script src="{{ url_for('static', filename='cube.js') }}"></script>
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>

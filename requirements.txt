@@ -1,0 +1,11 @@
+pandas
+pymongo
+python-dotenv
+openpyxl
+xlrd
+flask
+pillow
+mutagen
+requests
+certifi
+scikit-learn
