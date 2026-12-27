@@ -180,6 +180,53 @@ that were cut differently. Clips are written as 16-bit audio. Transcription, spe
 identification and genre models are not included. Recordings over about 38 minutes
 (stereo, 44.1 kHz) are too long to process in one piece.
 
+## Putting it online
+
+Set `DATA_KITCHEN_HOSTED=1` and the app asks everyone to sign in. People ask for access with an email and
+password, and the owner approves each one at `/admin`. Visitors use their own Kaggle key and their own MongoDB
+Atlas link; the server's keys are never used. Only the owner can run custom Python. With the switch off (the
+default, on your own computer) nothing changes: no login, everything allowed.
+
+### Deploy to Hugging Face Spaces
+
+1. **Create a Space** at [huggingface.co/new-space](https://huggingface.co/new-space): SDK **Docker**, template **Blank**.
+2. **Add three secrets** (Space → Settings → Variables and secrets → *New secret*):
+   - `SECRET_KEY`: a long random string. Make one with
+     `python -c "import secrets; print(secrets.token_urlsafe(48))"`
+   - `ADMIN_EMAIL`: your email. It is the only owner account.
+   - `ADMIN_PASSWORD`: at least 12 characters. It is how you sign in as the owner.
+
+   The app refuses to start if any of these is missing or too short. Do not add any `KAGGLE_*` value; the server ignores it.
+   Optionally add `MONGO_URI` (your own database, usable only by you).
+3. **Create a Hugging Face access token** with *write* access (Settings → Access Tokens).
+4. **Send the code.** Commit your changes, then from the project folder run:
+
+   ```bash
+   deploy/huggingface/push.sh https://huggingface.co/spaces/<you>/<space>
+   ```
+
+   Git asks for your Hugging Face username and the token as the password. The Space builds the Docker image,
+   which takes several minutes the first time.
+5. **Open the Space's own address**, `https://<you>-<space>.hf.space`, not the huggingface.co page that frames
+   it. Browsers do not keep sign-in cookies for a page shown inside another site.
+6. **Sign in** with `ADMIN_EMAIL` and `ADMIN_PASSWORD`. Share the address. When someone asks for access, open
+   **People** (top right) and press **Approve**. Nobody is emailed, so tell them yourself.
+
+To update later, commit and run the same `push.sh` command again.
+
+### Things to know
+
+- **The list of people is stored on the Space's disk.** A free Space clears its disk on every restart (it sleeps after
+  about two days idle, and every new deploy restarts it). You can always sign in again, because you come from the
+  secrets, but approved users must ask again. Hugging Face's paid *persistent storage* is mounted at `/data` and is
+  used automatically, which keeps people across restarts.
+- Uploads are limited to 200 MB, and each person keeps at most 3 cooked datasets in memory.
+- The image "model checks" need PyTorch, which is left out of the image to keep it small; those steps say so.
+- Forgotten passwords: **People → New password** makes a temporary one to send to the person.
+- After five wrong passwords, an address or email is locked for 15 minutes.
+
+More detail, including what each kind of user can do, is in [DEPLOY.md](DEPLOY.md).
+
 ## Several files
 
 Upload many files (or a zip), or pick several from a Kaggle dataset. They can be kept

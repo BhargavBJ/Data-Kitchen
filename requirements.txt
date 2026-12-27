@@ -25,3 +25,4 @@ pyloudnorm
 scipy
 rapidfuzz
 jellyfish
+networkx

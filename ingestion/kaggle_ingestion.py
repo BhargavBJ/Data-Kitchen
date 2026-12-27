@@ -43,10 +43,13 @@ def parse_handle(value):
     return value
 
 
-def _auth(username="", key=""):
-    """Credentials from the arguments, else the environment, else none (public data)."""
+def _auth(username="", key="", environment=True):
+    """Credentials from the arguments, else the environment, else none (public data).
+
+    A hosted server passes environment=False for visitors, so they can only use their own key.
+    """
     username, key = username.strip(), key.strip()
-    if not key:
+    if not key and environment:
         username = os.getenv("KAGGLE_USERNAME", "")
         key = os.getenv("KAGGLE_KEY") or os.getenv("KAGGLE_API_TOKEN", "")
     if not key:
@@ -56,9 +59,9 @@ def _auth(username="", key=""):
     return {"headers": {"Authorization": f"Bearer {key}"}}
 
 
-def _get(path, username="", key="", **kwargs):
+def _get(path, username="", key="", environment=True, **kwargs):
     try:
-        response = requests.get(f"{API}{path}", timeout=60, **_auth(username, key), **kwargs)
+        response = requests.get(f"{API}{path}", timeout=60, **_auth(username, key, environment), **kwargs)
     except requests.RequestException as error:
         raise ValueError("Could not reach Kaggle. Check your internet connection.") from error
     if response.status_code in (401, 403):
@@ -70,19 +73,19 @@ def _get(path, username="", key="", **kwargs):
     return response
 
 
-def verify_key(username, key):
-    if not _auth(username, key):
+def verify_key(username, key, environment=True):
+    if not _auth(username, key, environment):
         raise ValueError("Enter a Kaggle API key first")
-    _get("/competitions/list", username, key)  # this endpoint always requires a valid key
+    _get("/competitions/list", username, key, environment)  # this endpoint always requires a valid key
 
 
-def list_files(handle, username="", key=""):
+def list_files(handle, username="", key="", environment=True):
     """Every file in the dataset that can be loaded: [{name, size}]."""
     handle = parse_handle(handle)
     supported = TABLE_EXTENSIONS + TEXT_EXTENSIONS + IMAGE_EXTENSIONS + AUDIO_EXTENSIONS + VIDEO_EXTENSIONS + JSON_EXTENSIONS
     files, token = [], ""
     for _ in range(10):  # pages
-        body = _get(f"/datasets/list/{handle}", username, key, params={"pageToken": token} if token else None).json()
+        body = _get(f"/datasets/list/{handle}", username, key, environment, params={"pageToken": token} if token else None).json()
         files += [{"name": f["name"], "size": f.get("totalBytes", 0)} for f in body.get("datasetFiles", [])]
         token = body.get("nextPageToken")
         if not token:
@@ -91,9 +94,9 @@ def list_files(handle, username="", key=""):
     return sorted(files, key=lambda f: (Path(f["name"]).suffix.lower() not in TABLE_EXTENSIONS, f["name"]))
 
 
-def _download(path, target, username, key, limit=MAX_BYTES):
+def _download(path, target, username, key, limit=MAX_BYTES, environment=True):
     size = 0
-    with _get(path, username, key, stream=True) as response, open(target, "wb") as output:
+    with _get(path, username, key, environment, stream=True) as response, open(target, "wb") as output:
         for chunk in response.iter_content(1 << 20):
             size += len(chunk)
             if size > limit:
@@ -125,12 +128,12 @@ def route_folder(folder):
     raise ValueError("The dataset has no supported files")
 
 
-def fetch(handle, file, folder, username="", key="", limit=MAX_BYTES):
+def fetch(handle, file, folder, username="", key="", limit=MAX_BYTES, environment=True):
     """Download one file, or the whole dataset when `file` is empty, into `folder`."""
     handle = parse_handle(handle)
     with tempfile.TemporaryDirectory() as temporary:
         download = Path(temporary) / "download"
-        _download(f"/datasets/download/{handle}" + (f"/{quote(file)}" if file else ""), download, username, key, limit)
+        _download(f"/datasets/download/{handle}" + (f"/{quote(file)}" if file else ""), download, username, key, limit, environment)
         if _is_archive(download):
             unzip(download, folder)
         elif file:
