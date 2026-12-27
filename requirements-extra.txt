@@ -1,0 +1,4 @@
+# Optional. Without these the app runs, and the steps that need them say so.
+torch          # "Model checks" steps for images
+torchvision
+h5py           # HDF5 export. If pip has no build for your Python, install HDF5 first (brew install hdf5)
