@@ -15,6 +15,7 @@ from ingestion.archive import unzip
 from ingestion.audio_ingestion import AUDIO_EXTENSIONS, load_audio
 from ingestion.csv_ingestion import CSV_EXTENSIONS, load_csv
 from ingestion.image_ingestion import IMAGE_EXTENSIONS, load_images
+from ingestion.text_documents import JSON_EXTENSIONS
 from ingestion.text_ingestion import TEXT_EXTENSIONS, load_text
 from ingestion.video_ingestion import VIDEO_EXTENSIONS, load_video
 from ingestion.xcel_ingestion import EXCEL_EXTENSIONS, load_excel
@@ -78,7 +79,7 @@ def verify_key(username, key):
 def list_files(handle, username="", key=""):
     """Every file in the dataset that can be loaded: [{name, size}]."""
     handle = parse_handle(handle)
-    supported = TABLE_EXTENSIONS + TEXT_EXTENSIONS + IMAGE_EXTENSIONS + AUDIO_EXTENSIONS + VIDEO_EXTENSIONS
+    supported = TABLE_EXTENSIONS + TEXT_EXTENSIONS + IMAGE_EXTENSIONS + AUDIO_EXTENSIONS + VIDEO_EXTENSIONS + JSON_EXTENSIONS
     files, token = [], ""
     for _ in range(10):  # pages
         body = _get(f"/datasets/list/{handle}", username, key, params={"pageToken": token} if token else None).json()

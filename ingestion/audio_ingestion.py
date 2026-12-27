@@ -2,7 +2,7 @@ import mutagen
 
 from ingestion.media_files import describe_files
 
-AUDIO_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".aiff")
+AUDIO_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".aiff", ".aif", ".opus")
 
 def _describe(file):
     audio = mutagen.File(file)

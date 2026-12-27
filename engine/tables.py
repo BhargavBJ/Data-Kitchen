@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from algortihms.common import pick
+from algortihms.common import as_list
 from engine.execute_algorithms import run_steps
 from engine.get_dataset import LOADERS, get_dataset
 from ingestion.archive import unzip
@@ -117,43 +117,32 @@ def combine(tables, mode="separate", key="", how="left", names=()):
     return [("joined.csv", joined)]
 
 
-def _has(df, column):
-    try:
-        pick(df, [column])
-        return True
-    except ValueError:
-        return False
-
-
-def clean_tables(tables, steps):
+def clean_tables(tables, steps, references=None, **options):
     """Run the same recipe on each table: [(name, cleaned, report)].
 
-    A step naming columns applies to whichever of them a table has, and is skipped
-    for a table with none of them. A name found in no table is an error.
+    With several tables, a step naming columns applies to whichever of them a table
+    has at that point in the recipe, and is skipped for a table with none of them.
+    A name found in no table is an error. A step may carry what it learned before,
+    as a dict of table name -> state.
     """
-    named = {}
-    for index, step in enumerate(steps):
-        params = {} if isinstance(step, str) else step[1]
-        columns = [c.strip() for c in str(params.get("columns", "")).split(",") if c.strip()]
-        if columns and len(tables) > 1:
-            named[index] = columns
-            for column in columns:
-                if not any(_has(df, column) for _, df in tables):
-                    raise ValueError(f"No file has a column named '{column}'")
-
+    found = {} if len(tables) > 1 else None
     results = []
     for name, df in tables:
         usable = []
-        for index, step in enumerate(steps):
-            if index in named:
-                present = [c for c in named[index] if _has(df, c)]
-                if not present:
-                    continue
-                step = (step[0], {**step[1], "columns": present})
-            usable.append(step)
+        for step in steps:
+            step_name, params, saved = (step, {}, None) if isinstance(step, str) else (step[0], step[1], step[2] if len(step) > 2 else None)
+            # Use what was learned from the file of the same name, else from the first one.
+            state = (saved.get(name) or next(iter(saved.values()), None)) if saved else None
+            usable.append((step_name, params, state))
+        # Other loaded files and reference files can be looked things up in.
+        others = {other: frame for other, frame in tables if other != name}
         try:
-            cleaned, report = run_steps(df, usable)
+            cleaned, report = run_steps(df, usable, {**others, **(references or {})}, found, **options)
         except ValueError as error:
             raise ValueError(f"{name}: {error}" if len(tables) > 1 else str(error)) from error
         results.append((name, cleaned, report))
+    for at, present in (found or {}).items():
+        for column in as_list(steps[at][1]["columns"]):
+            if column not in present:
+                raise ValueError(f"No file has a column named '{column}'")
     return results

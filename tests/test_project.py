@@ -7,15 +7,17 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import bson
 import numpy as np
 import pandas as pd
 from PIL import Image
 
 from algortihms import types
-from data_store.mongo_connection import to_records
-from engine import images
+from data_store.mongo_connection import MAX_DOCUMENT, has_oversized_row, to_records
+from engine import image_models, images
 from engine.execute_algorithms import ALGORITHMS, PARAMS, run_steps
 from engine.get_dataset import get_dataset
+from engine.kind_steps import KIND_STEPS
 from engine.profile import profile
 from engine.tables import clean_tables, load_tables
 from ingestion import kaggle_ingestion as kaggle
@@ -281,6 +283,34 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(app.test_client().get("/").status_code, 200)
 
 
+class SaveShapeTests(unittest.TestCase):
+    """What the data must look like for MongoDB to take it."""
+
+    def test_an_id_column_and_huge_numbers_are_made_storable(self):
+        df = pd.DataFrame({"_id": ["a1"], "original_id": ["kept"], "ref": pd.Series([10**30], dtype=object)})
+        record = to_records(df)[0]
+        self.assertEqual(record, {"original_id_": "a1", "original_id": "kept", "ref": str(10**30)})
+        bson.encode(record)
+
+    def test_rows_over_the_document_limit_are_noticed(self):
+        self.assertTrue(has_oversized_row(pd.DataFrame({"text": ["x" * MAX_DOCUMENT]})))
+        self.assertFalse(has_oversized_row(pd.DataFrame({"text": ["x" * (MAX_DOCUMENT // 2), None], "n": [1, 2]})))
+        self.assertFalse(has_oversized_row(pd.DataFrame()))
+
+
+class KindStepTests(unittest.TestCase):
+    def test_every_offered_step_exists_and_runs_on_that_kind(self):
+        details = pd.DataFrame({"file_name": ["a.wav", "b.wav", "c.wav", "d.wav"], "format": ["wav"] * 4,
+                                "size_bytes": [10, 20, 30, 40], "duration_seconds": [1.0, 2.0, 3.0, None]})
+        for kind, offered in KIND_STEPS.items():
+            for name, settings in offered.items():
+                with self.subTest(kind=kind, step=name):
+                    params = {p["name"]: p["default"] for p in PARAMS[name]}
+                    if name in ("drop_columns", "keep_columns"):  # the user names these
+                        params["columns"] = "format"
+                    run_steps(details, [(name, {**params, **settings})])
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -320,7 +350,8 @@ class ImageTests(unittest.TestCase):
             self.assertEqual(set(augmented["split"]), {"train"})
 
     def test_every_image_step_runs(self):
-        with tempfile.TemporaryDirectory() as folder:
+        stand_in = lambda items: np.eye(len(items), 8)  # tests never download the model
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(image_models, "embed", stand_in):
             picture_folder(folder)
             items = images.scan(folder)[0]
             for name in images.STEPS:
@@ -351,7 +382,8 @@ class NewStepTests(unittest.TestCase):
                              ("filter_rows", {"column": "n", "operator": "less than", "value": "19"}),
                              ("balance_classes", {"target": "label", "method": "smote"}),
                              ("split_data", {"target": "label"})])[0]
-        self.assertEqual(out["label"].value_counts().to_dict(), {"a": 16, "b": 16})
+        train = out[out["split"] == "train"]["label"].value_counts()
+        self.assertEqual(train["a"], train["b"])  # only the training rows are balanced
         self.assertEqual(set(out["city_2"]), {"IN", "NO"})
         self.assertEqual(set(out["size"]), {0, 1})
         self.assertEqual(set(out["split"]), {"train", "validation", "test"})

@@ -28,11 +28,19 @@
         <div id="kinds">
           <button type="button" class="kind" data-kind="tables" aria-pressed="false"><strong>Tables</strong><span>CSV and Excel</span></button>
           <button type="button" class="kind" data-kind="images" aria-pressed="false"><strong>Images</strong><span>Training datasets</span></button>
-          <button type="button" class="kind" data-kind="text" aria-pressed="false"><strong>Text</strong><span>Text files, line by line</span></button>
-          <button type="button" class="kind" data-kind="audio" aria-pressed="false"><strong>Audio</strong><span>File details only</span></button>
+          <button type="button" class="kind" data-kind="text" aria-pressed="false"><strong>Text</strong><span>Training datasets</span></button>
+          <button type="button" class="kind" data-kind="audio" aria-pressed="false"><strong>Audio</strong><span>Training datasets</span></button>
           <button type="button" class="kind" data-kind="video" aria-pressed="false"><strong>Video</strong><span>File details only</span></button>
         </div>
         <div id="sources" hidden>
+        <label class="field" id="unit-row" hidden>One document is
+          <select id="unit">
+            <option value="auto">decided automatically</option>
+            <option value="line">each line</option>
+            <option value="paragraph">each paragraph</option>
+            <option value="file">each file</option>
+          </select>
+        </label>
         <div class="two">
           <label class="soft drop" id="zone">
             <input type="file" id="file" multiple>
@@ -66,8 +74,41 @@
           <input type="file" id="folder" webkitdirectory multiple hidden>
         </div>
         <div class="soft combine" id="found" hidden><strong id="found-title"></strong><div class="table-wrap"><table id="classes"></table></div></div>
+        <div class="soft combine" id="text-box" hidden>
+          <div class="two" id="text-columns">
+            <label class="field">Column with the text <select id="text-column"></select></label>
+            <label class="field">Column with the label <select id="label-column"></select></label>
+          </div>
+          <p class="muted small">The first documents, as they will be cleaned:</p>
+          <div class="table-wrap texts"><table id="sample"></table></div>
+        </div>
+        <div class="soft combine" id="labels-box" hidden>
+          <strong>Labels from a file</strong>
+          <p class="muted small">Use a CSV or JSON file that lists each file with its class, or several classes.</p>
+          <div id="label-choices">
+            <label class="field">File <select id="label-table"></select></label>
+            <div class="two">
+              <label class="field">Column naming the file <select id="label-file-column"></select></label>
+              <label class="field">Several labels in one cell are split by
+                <select id="label-separator">
+                  <option value="auto">| or ;</option>
+                  <option value="comma">comma</option>
+                  <option value="space">space</option>
+                </select>
+              </label>
+            </div>
+            <div class="field">Label column (pick several if there is one 0/1 column per class)<div class="chips" id="label-columns"></div></div>
+          </div>
+          <div class="actions start">
+            <button type="button" class="btn" id="apply-labels">Use these labels</button>
+            <button type="button" class="btn" id="add-labels">Add a label file</button>
+            <input type="file" id="labels-file" accept=".csv,.tsv,.json" hidden>
+          </div>
+        </div>
         <div class="soft combine" id="combine" hidden>
           <strong id="combine-title"></strong>
+          <p class="muted small">Tap a file or sheet to leave it out.</p>
+          <div class="chips" id="use-files"></div>
           <p class="muted small" id="combine-hint"></p>
           <div class="chips" id="modes">
             <button type="button" class="chip" data-mode="separate" aria-pressed="true">Keep separate</button>
@@ -90,6 +131,16 @@
           </div>
           <div class="table-wrap"><table id="files"></table></div>
         </div>
+        <div class="soft combine" id="together-box" hidden>
+          <strong>Columns that go missing together</strong>
+          <p class="muted small">When two columns are empty on the same rows, there is often one cause behind both.</p>
+          <div class="table-wrap"><table id="together"></table></div>
+        </div>
+        <div class="actions start" id="reference-row" hidden>
+          <button type="button" class="btn" id="add-reference">Add a reference file</button>
+          <span class="muted small" id="reference-names">For looking up values or checking IDs. It is not cleaned.</span>
+          <input type="file" id="reference" accept=".csv,.tsv,.xlsx,.xlsm,.xls,.zip" multiple hidden>
+        </div>
         </div>
         <div class="actions"><button type="button" class="btn main" id="to-recipe" disabled>Choose the recipe →</button></div>
       </div>
@@ -99,7 +150,8 @@
       <div class="intro"><em>TWO</em><h2>Recipe</h2><p>Choose how to clean it</p><span class="state" id="state-2"></span></div>
       <div class="body" inert>
         <h3>Recipe</h3>
-        <p class="sub"><span id="step-count" data-tables="{{ count }}" data-images="{{ image_count }}"></span> steps to pick from. They run in the order shown on the right.</p>
+        <p class="sub"><span id="step-count" data-tables="{{ count }}" data-images="{{ image_count }}" data-text="{{ text_count }}" data-audio="{{ audio_count }}"></span> steps to pick from. They run in the order shown on the right.</p>
+        <p class="muted small" id="kind-note" hidden></p>
         <div class="soft suggest" id="suggest" hidden>
           <span id="suggested" class="small"></span>
           <button type="button" class="btn" id="apply-suggested">Select recommended</button>
@@ -107,7 +159,7 @@
         <div class="cols">
           <div>
             <input type="search" id="search" placeholder="Search steps">
-            {% for family, family_groups in [("tables", groups), ("images", image_groups)] %}
+            {% for family, family_groups in [("tables", groups), ("images", image_groups), ("text", text_groups), ("audio", audio_groups)] %}
             {% for group, steps in family_groups.items() %}
             <details class="group" data-family="{{ family }}">
               <summary>{{ group }}<span class="badge" hidden></span></summary>
@@ -119,6 +171,15 @@
             </details>
             {% endfor %}
             {% endfor %}
+            <details class="group" id="spellings" data-family="tables">
+              <summary>Review similar spellings</summary>
+              <p class="muted small">Look at values that seem to be the same thing and decide which to merge.</p>
+              <label class="field">Column <input type="text" id="spelling-column" list="columns"></label>
+              <label class="field">Similarity % <input type="number" id="spelling-similarity" value="85" min="50" max="100"></label>
+              <button type="button" class="btn" id="find-spellings">Find groups</button>
+              <div id="spelling-groups"></div>
+              <button type="button" class="btn" id="merge-spellings" hidden>Add to recipe</button>
+            </details>
             <details class="group" id="custom" data-family="tables">
               <summary>Your own step</summary>
               <p class="muted small">Write Python that changes a pandas table. <b>pd</b> and <b>np</b> are ready to use.
@@ -136,7 +197,10 @@
             <ol id="order"></ol>
           </div>
         </div>
+        <datalist id="columns"></datalist>
         <div class="actions sticky">
+          <button type="button" class="btn" id="load-recipe">Load a saved recipe</button>
+          <input type="file" id="recipe-file" accept=".json" hidden>
           <button type="button" class="btn" id="clear">Clear all</button>
           <button type="button" class="btn main" id="done">Done</button>
         </div>
@@ -158,6 +222,14 @@
             <div class="soft"><div class="head"><strong>Original</strong><span class="muted small" id="raw-note"></span></div><div class="table-wrap"><table id="raw-table"></table></div></div>
             <div class="soft"><div class="head"><strong>Cleaned</strong><span class="muted small" id="cleaned-note"></span></div><div class="table-wrap"><table id="cleaned-table"></table></div></div>
           </div>
+          <div id="text-view" hidden>
+            <div class="soft" id="text-classes-box"><div class="table-wrap"><table id="text-classes"></table></div></div>
+            <div class="soft" id="text-removed-box">
+              <div class="head"><strong>Removed</strong><span class="muted small" id="text-removed-note"></span></div>
+              <div class="table-wrap texts"><table id="text-removed"></table></div>
+              <button type="button" class="btn" id="download-removed">Download removed rows</button>
+            </div>
+          </div>
           <div id="images-view" hidden>
             <div class="soft"><div class="table-wrap"><table id="class-counts"></table></div></div>
             <div class="soft gallery"><div class="head"><strong>Original</strong></div><div class="shots" id="shots-originals"></div></div>
@@ -165,12 +237,32 @@
             <div class="soft gallery" id="removed-box"><div class="head"><strong>Removed</strong><span class="muted small" id="removed-note"></span></div><div class="shots" id="shots-removed"></div></div>
             <p class="muted small" id="arrays-note"></p>
           </div>
-          <div class="actions start"><button type="button" class="btn main" id="download">Download CSV</button></div>
+          <div id="audio-view" hidden>
+            <div class="soft" id="audio-classes-box"><div class="table-wrap"><table id="audio-classes"></table></div></div>
+            <div class="soft gallery"><div class="head"><strong>Original</strong><span class="muted small">first seconds of sample clips</span></div><div class="clips" id="clips-originals"></div></div>
+            <div class="soft gallery"><div class="head"><strong>Cleaned</strong></div><div class="clips" id="clips-cleaned"></div></div>
+            <div class="soft gallery" id="audio-removed-box"><div class="head"><strong>Removed</strong><span class="muted small" id="audio-removed-note"></span></div><div class="clips" id="clips-removed"></div></div>
+            <p class="muted small" id="audio-note"></p>
+          </div>
+          <div class="actions start downloads">
+            <label class="field" id="format-field">Format
+              <select id="format">
+                <option value="csv">CSV</option>
+                <option value="xlsx">Excel</option>
+                <option value="parquet">Parquet</option>
+                <option value="json">JSON</option>
+                <option value="jsonl">JSON Lines</option>
+              </select>
+            </label>
+            <label class="check" id="by-split-field" hidden><input type="checkbox" id="by-split"> Separate train, validation and test files</label>
+            <button type="button" class="btn main" id="download">Download</button>
+            <button type="button" class="btn" id="save-recipe">Download recipe</button>
+          </div>
           <details class="group"><summary>Steps applied</summary><ol id="report"></ol></details>
           <details class="group" id="profile-box"><summary>Column details of the original</summary><div class="table-wrap"><table id="profile"></table></div></details>
           <div class="soft pantry">
             <strong>Store in the pantry (MongoDB)</strong>
-            <p class="muted small">Fill either or both links. Leave them empty to use the setting in .env.<span id="mongo-images" hidden> For images, the labels and measurements are stored; the pictures stay in the zip.</span></p>
+            <p class="muted small">Fill either or both links. Leave them empty to use the setting in .env.<span id="mongo-images" hidden> For images and audio, the labels and measurements are stored; the files stay in the zip.</span></p>
             <div class="two">
               <label class="field">Local link <input type="text" id="local-uri" placeholder="mongodb://localhost:27017" autocomplete="off"></label>
               <label class="field">Cloud link <input type="password" id="cloud-uri" placeholder="mongodb+srv://user:password@cluster/..." autocomplete="off"></label>
@@ -201,7 +293,8 @@
   </div>
   <p id="status" role="status" hidden></p>
 
-  <script type="application/json" id="recipes">{{ [groups, image_groups]|tojson }}</script>
+  <script type="application/json" id="recipes">{{ [groups, image_groups, text_groups, audio_groups]|tojson }}</script>
+  <script type="application/json" id="kind-steps">{{ kind_steps|tojson }}</script>
   <script type="application/json" id="accept">{{ accept|tojson }}</script>
   <script src="{{ url_for('static', filename='vendor/anime.min.js') }}"></script>
   <script src="{{ url_for('static', filename='cube.js') }}"></script>

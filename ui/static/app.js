@@ -2,10 +2,13 @@ const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const zones = $$(".zone");
 
-// Every step, in the order the app runs them.
-const STEPS = JSON.parse($("#recipes").textContent).flatMap((groups) => Object.values(groups).flat());
-const ORDER = Object.fromEntries($$(".chip").map((chip, i) => [chip.dataset.name, i]));
-STEPS.sort((a, b) => ORDER[a.name] - ORDER[b.name]);
+// Tables, images, text and audio each have their own steps; some share names, so look them up by family.
+const RECIPES = JSON.parse($("#recipes").textContent);
+const FAMILIES = Object.fromEntries(["tables", "images", "text", "audio"].map((name, i) => [name, {
+  steps: Object.values(RECIPES[i]).flat(),
+  // The order the app runs them in, as the chips are listed. A key is "name#n": a step can be used twice.
+  order: Object.fromEntries($$(`.group[data-family="${name}"] .chip[data-name]`).map((chip, at) => [chip.dataset.name, at])),
+}]));
 
 const state = {
   focus: null,     // open section (1, 2, 3) or null for the kitchen
@@ -13,9 +16,13 @@ const state = {
   data: null,      // the loaded dataset
   cooked: null,    // the cleaned result; cleared when the data or recipe changes
   chosen: new Map(), // step key -> its settings
+  learned: new Map(), // step key -> what a loaded recipe already learned
+  use: new Set(),     // which of the loaded tables to clean
+  references: [],     // extra files to look things up in
   order: [],         // the same keys, in the order they will run
   mode: "separate",  // how several files are handled: separate, stack or join
   joinFiles: new Set(), // which of them a join uses
+  source: null,      // what was loaded, so text can be read again in other units
   shown: 0,          // which cleaned table Serve is showing
   busy: false,
   cooking: false,
@@ -156,9 +163,18 @@ function refresh() {
 
 const totalRows = (tables, key) => tables.reduce((sum, table) => sum + (key ? table[key].rows : table.rows), 0);
 const isImages = () => state.kind === "images";
+const isText = () => state.kind === "text";
+const isAudio = () => state.kind === "audio";
+const isMedia = () => isImages() || isAudio(); // sets of files with classes, kept on disk and exported as a zip
+const family = () => isImages() ? "images" : isText() ? "text" : isAudio() ? "audio" : "tables";
+const unitName = () => isImages() ? "images" : isText() ? "documents" : isAudio() ? "clips" : "rows";
 const describeData = (data) => data.kind === "images" ? `${data.summary.images} images`
-  : `${data.tables.length > 1 ? `${data.tables.length} files, ` : ""}${totalRows(data.tables)} rows`;
-const describeResult = (cooked) => cooked.tables ? `${totalRows(cooked.tables, "after")} clean rows` : `${cooked.after.images} clean images`;
+  : data.kind === "audio" ? `${data.summary.clips} clips`
+  : data.kind === "text" ? `${data.summary.documents} documents`
+    : `${data.tables.length > 1 ? `${data.tables.length} files, ` : ""}${totalRows(data.tables)} rows`;
+const describeResult = (cooked) => cooked.tables ? `${totalRows(cooked.tables, "after")} clean rows`
+  : cooked.after.clips !== undefined ? `${cooked.after.clips} clean clips`
+  : cooked.after.documents === undefined ? `${cooked.after.images} clean images` : `${cooked.after.documents} clean documents`;
 
 /* ---------- messages and requests ---------- */
 
@@ -192,7 +208,7 @@ async function send(url, fields) {
   return response;
 }
 
-const TASK_BUTTONS = ".kind, #pick-folder, #list-files, #load-kaggle, #verify-key, #download, #test-mongo, #save";
+const TASK_BUTTONS = ".kind, #unit, #text-column, #label-column, #download-removed, #add-reference, #apply-labels, #add-labels, #find-spellings, #save-recipe, #pick-folder, #list-files, #load-kaggle, #verify-key, #download, #test-mongo, #save";
 
 // One task at a time, with a loading bar and any failure shown.
 async function run(message, task) {
@@ -219,12 +235,23 @@ async function run(message, task) {
 const EMPTY_DROP = "Drop files here or click to browse";
 
 function forget() {
-  state.data = state.cooked = null;
+  state.data = state.cooked = state.source = null;
+  $("#text-box").hidden = true;
+  $("#unit-row").hidden = !isText();
   $("#zone").classList.remove("has");
   $("#file-name").textContent = EMPTY_DROP;
   $("#suggest").hidden = true;
   $("#combine").hidden = true;
   $("#found").hidden = true;
+  $("#labels-box").hidden = true;
+  $("#together-box").hidden = true;
+  $("#reference-row").hidden = true;
+  $("#reference-names").textContent = "For looking up values or checking IDs. It is not cleaned.";
+  $("#columns").replaceChildren();
+  $("#spelling-groups").replaceChildren();
+  $("#merge-spellings").hidden = true;
+  state.references = [];
+  renderRecipe();
   refresh();
 }
 
@@ -238,26 +265,28 @@ const pickedFiles = () => $$('#kaggle-files .chip[aria-pressed="true"]').map((ch
 
 const KINDS = {
   tables: "One or many CSV or Excel files, or a zip. Every Excel sheet is loaded.",
-  images: "A zip with one folder per class, or loose images.",
-  text: "One or many text files, or a zip.",
-  audio: "Audio files or a zip. You get a table of their details.",
+  images: "A zip or folder of images. Classes come from sub-folders or a label file; YOLO, VOC, COCO boxes and masks are read too.",
+  text: "Text, CSV, TSV, JSON or JSON Lines files, a zip or a folder. Folder names can give the class.",
+  audio: "A zip or folder of WAV, MP3, FLAC, OGG or AIFF files. Classes come from sub-folders or a label file.",
   video: "Video files or a zip. You get a table of their details.",
 };
 const ACCEPT = JSON.parse($("#accept").textContent);
 
 function setKind(kind) {
   if (state.busy || kind === state.kind) return;
-  const familyChanged = state.kind !== null && isImages() !== (kind === "images");
   state.kind = kind;
-  if (familyChanged) { state.chosen.clear(); state.order = []; }
+  $("#format").value = kind === "text" ? "jsonl" : "csv";
+  state.chosen.clear();
+  state.learned.clear();
+  state.order = [];
   $$(".kind").forEach((button) => button.setAttribute("aria-pressed", button.dataset.kind === kind));
   $("#kinds").classList.add("compact");
   $("#kind-question").textContent = "A file from your computer, or straight from Kaggle.";
   $("#sources").hidden = false;
   $("#file").accept = ACCEPT[kind];
   $("#drop-hint").textContent = KINDS[kind];
-  $("#folder-row").hidden = !isImages();
-  $("#list-files").hidden = isImages();
+  $("#folder-row").hidden = !isMedia() && !isText();
+  $("#list-files").hidden = isMedia();
   $("#kaggle").value = "";
   clearKaggleFiles();
   forget();
@@ -267,53 +296,238 @@ function setKind(kind) {
 }
 $$(".kind").forEach((button) => button.addEventListener("click", () => setKind(button.dataset.kind)));
 
-// The recipe offers image steps for images and table steps for everything else.
-function showFamily() {
-  const family = isImages() ? "images" : "tables";
-  $("#search").value = "";
+// Each kind of data is offered only its own steps. Audio and video use some table steps.
+const KIND_STEPS = JSON.parse($("#kind-steps").textContent);
+const offered = (name) => !KIND_STEPS[state.kind] || name in KIND_STEPS[state.kind];
+const FILE_NOTE = "These work on the table of file details (length, size, format). Steps that process the media itself are not built yet.";
+const KIND_NOTES = {
+  text: "These work on the text of each document. Privacy masking looks for patterns, so it does not find names or addresses.",
+  audio: "These decode and edit the sound itself. M4A and AAC files need FFmpeg installed. Noise reduction removes steady hiss, not other voices.",
+  video: FILE_NOTE,
+};
+
+// Show the groups and chips this kind offers, narrowed to those matching a search.
+function filterSteps(wanted = "") {
   $$(".group[data-family]").forEach((group) => {
-    group.hidden = group.dataset.family !== family;
-    group.open = false;
-    group.querySelectorAll(".chip[data-name]").forEach((chip) => { chip.hidden = false; });
+    const chips = [...group.querySelectorAll(".chip[data-name]")];
+    chips.forEach((chip) => {
+      chip.hidden = !offered(chip.dataset.name) || !`${chip.textContent} ${chip.title}`.toLowerCase().includes(wanted);
+    });
+    // Your own step is plain pandas, so text can use it too.
+    let hidden = !state.kind || (group.dataset.family !== family() && !(group.id === "custom" && isText()));
+    if (chips.length) hidden ||= chips.every((chip) => chip.hidden);
+    if (group.id === "spellings") hidden ||= state.kind !== "tables";
+    group.hidden = hidden;
+    group.open = Boolean(wanted) && chips.length > 0; // collapsed again once the search is cleared
   });
-  $("#step-count").textContent = $("#step-count").dataset[family];
+}
+
+function showFamily() {
+  $("#search").value = "";
+  filterSteps();
+  const own = KIND_STEPS[state.kind];
+  $("#step-count").textContent = !state.kind ? "Choose a data type in Ingredients to see its"
+    : own ? Object.keys(own).length : $("#step-count").dataset[family()];
+  $("#kind-note").hidden = !KIND_NOTES[state.kind];
+  $("#kind-note").textContent = KIND_NOTES[state.kind] || "";
 }
 
 // `source` is either a list of files or the Kaggle fields.
 function loadDataset(source) {
   if (state.busy) return;
   forget();
-  run(isImages() ? "Loading and examining your images…" : "Loading your dataset…", async () => {
-    state.data = await (await send("/api/inspect", { kind: state.kind, ...source })).json();
+  run(isImages() ? "Loading and examining your images…" : isAudio() ? "Reading your audio files…" : "Loading your dataset…", async () => {
+    state.data = await (await send("/api/inspect", { kind: state.kind, unit: isText() ? $("#unit").value : undefined, ...source })).json();
+    state.source = source;
     const { name, tables, summary: found, suggested, problems, keeps_raw: keepsRaw } = state.data;
     $("#file-name").textContent = `✓ ${name}`;
     $("#zone").classList.add("has");
-    const names = suggested.map(([step, params]) => {
-      const label = STEPS.find((item) => item.name === step).label;
-      return params.columns ? `${label} (${params.columns})` : label;
-    });
-    $("#suggested").textContent = `Recommended for ${name}: ${names.join(", ")}`;
-    $("#suggest").hidden = !names.length;
+    showSuggested();
     let summary;
     if (tables) {
       showCombine();
+      showTableExtras();
       summary = `${totalRows(tables)} rows in ${tables.length} table${tables.length > 1 ? "s" : ""}.`;
+    } else if (isText()) {
+      showText();
+      summary = `${found.documents} documents loaded.`;
+    } else if (isAudio()) {
+      showAudioFound();
+      showLabelChoices(state.data.labels_from);
+      summary = `${found.clips} clips loaded.`;
     } else {
-      const classes = Object.entries(found.classes);
-      $("#found").hidden = false;
-      $("#found-title").textContent = `${found.images} images, ${classes.length} class${classes.length > 1 ? "es" : ""}, ${found.sizes} different size${found.sizes > 1 ? "s" : ""}`;
-      fillTable($("#classes"), ["Class", "Images"], classes);
+      showFound();
+      showLabelChoices(state.data.labels_from);
       summary = `${found.images} images loaded.`;
     }
-    if (!keepsRaw) summary += tables ? " The downloaded Kaggle files have already been deleted." : " Kaggle originals are deleted after cooking.";
+    if (!keepsRaw) summary += isMedia() ? " Kaggle originals are deleted after cooking." : " The downloaded Kaggle files have already been deleted.";
     if (problems.length) summary += ` Note: ${problems.join("; ")}`;
     return summary;
   });
 }
 
+function showSuggested() {
+  const { name, suggested } = state.data;
+  const names = suggested.map(([step, params]) => {
+    const { label } = definition(step);
+    return params.columns ? `${label} (${params.columns})` : label;
+  });
+  $("#suggested").textContent = `Recommended for ${name}: ${names.join(", ")}`;
+  $("#suggest").hidden = !names.length;
+}
+
+const plural = (count, word, many = `${word}s`) => `${count} ${count === 1 ? word : many}`;
+
+function showFound() {
+  const { summary: found } = state.data;
+  const classes = Object.entries(found.classes);
+  $("#found").hidden = false;
+  $("#found-title").textContent = [
+    plural(found.images, "image"), plural(classCount(found), "class", "classes"), plural(found.sizes, "different size"),
+    found.boxes && plural(found.boxes, "box", "boxes"), found.masks && plural(found.masks, "mask"),
+  ].filter(Boolean).join(", ");
+  fillTable($("#classes"), ["Class", "Images"], classes);
+  $("#classes").parentElement.hidden = !classCount(found);
+}
+
+function showAudioFound() {
+  const { summary: found } = state.data;
+  $("#found").hidden = false;
+  $("#found-title").textContent = [
+    plural(found.clips, "clip"), plural(classCount(found), "class", "classes"), `${found.minutes} minutes`,
+    `typically ${found.median_seconds} s, longest ${found.longest_seconds} s`,
+    plural(found.rates, "sample rate"), plural(found.channels, "channel layout"),
+  ].filter(Boolean).join(", ");
+  fillTable($("#classes"), ["Class", "Clips"], Object.entries(found.classes));
+  $("#classes").parentElement.hidden = !classCount(found);
+}
+
+function showText() {
+  const { summary: found, columns, structured, unit, sample } = state.data;
+  $("#found").hidden = false;
+  $("#found-title").textContent = [
+    plural(found.documents, "document"), plural(found.words, "word"), `${found.vocabulary} different words`,
+    classCount(found) && plural(classCount(found), "class", "classes"),
+  ].filter(Boolean).join(", ");
+  fillTable($("#classes"), ["Class", "Documents"], Object.entries(found.classes));
+  $("#classes").parentElement.hidden = !classCount(found);
+  // Tables say which column is which; plain files are split into documents instead.
+  $("#unit-row").hidden = structured;
+  if (!structured) $("#unit").value = unit;
+  $("#text-box").hidden = false;
+  $("#text-columns").hidden = !structured;
+  $("#text-column").replaceChildren(...columns.map((column) => element("option", column)));
+  $("#label-column").replaceChildren(...["", ...columns].map((column) => Object.assign(element("option", column || "no label"), { value: column })));
+  $("#text-column").value = state.data.text_column;
+  $("#label-column").value = state.data.label_column;
+  fillTable($("#sample"), sample.columns, sample.rows);
+}
+
+$$("#text-column, #label-column").forEach((select) => select.addEventListener("change", () => run("Reading those columns…", async () => {
+  const chosen = { text_column: $("#text-column").value, label_column: $("#label-column").value };
+  try {
+    Object.assign(state.data, await (await send("/api/text/columns", { id: state.data.id, ...chosen })).json());
+    state.cooked = null;
+    showSuggested();
+  } finally {
+    showText(); // on failure this puts the old choices back
+  }
+  return "Columns updated.";
+})));
+
+$("#unit").addEventListener("change", () => { if (state.source) loadDataset(state.source); });
+
+// Classes can come from a table, unless the images already carry boxes.
+function showLabelChoices(selected) {
+  const tables = state.data.label_tables;
+  $("#labels-box").hidden = Boolean(state.data.summary.boxes);
+  $("#label-choices").hidden = $("#apply-labels").hidden = !tables.length;
+  $("#label-table").replaceChildren(...tables.map((table) => element("option", table.name)));
+  if (tables.some((table) => table.name === selected)) $("#label-table").value = selected;
+  showLabelColumns();
+}
+
+function showLabelColumns() {
+  const table = state.data.label_tables.find((item) => item.name === $("#label-table").value);
+  if (!table) return;
+  $("#label-file-column").replaceChildren(...table.columns.map((column) => element("option", column)));
+  $("#label-file-column").value = table.file_column;
+  $("#label-columns").replaceChildren(...table.columns.map((column) => {
+    const chip = element("button", column, "chip");
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", table.label_columns.includes(column));
+    chip.addEventListener("click", () => chip.setAttribute("aria-pressed", chip.getAttribute("aria-pressed") !== "true"));
+    return chip;
+  }));
+}
+$("#label-table").addEventListener("change", showLabelColumns);
+
+async function relabel(fields) {
+  const body = await (await send(`/api/${state.kind}/labels`, { id: state.data.id, separator: $("#label-separator").value, ...fields })).json();
+  Object.assign(state.data, body);
+  state.cooked = null;
+  if (isAudio()) showAudioFound(); else showFound();
+  showSuggested();
+  showLabelChoices(body.labels_from);
+  return `${plural(body.labelled, isAudio() ? "clip" : "image")} labelled from ${body.labels_from}.`;
+}
+
+$("#apply-labels").addEventListener("click", () => run("Reading the labels…", () => relabel({
+  table: $("#label-table").value, file_column: $("#label-file-column").value,
+  label_columns: JSON.stringify($$('#label-columns .chip[aria-pressed="true"]').map((chip) => chip.textContent)),
+})));
+$("#add-labels").addEventListener("click", () => $("#labels-file").click());
+$("#labels-file").addEventListener("change", () => {
+  const files = [...$("#labels-file").files];
+  $("#labels-file").value = "";
+  if (files.length) run("Reading the labels…", () => relabel({ file: files }));
+});
+
+function showTableExtras() {
+  const { tables } = state.data;
+  const names = [...new Set(tables.flatMap((t) => t.column_names))];
+  $("#columns").replaceChildren(...names.map((name) => Object.assign(document.createElement("option"), { value: name })));
+  const spreadsheet = state.kind === "tables";
+  $("#reference-row").hidden = !spreadsheet;
+  const together = tables.flatMap((t) => t.missing_together.map((pair) =>
+    [...(tables.length > 1 ? [t.name] : []), pair.columns.join(" and "), pair.rows, `${pair.overlap}%`]));
+  $("#together-box").hidden = !spreadsheet || !together.length;
+  fillTable($("#together"), [...(tables.length > 1 ? ["File"] : []), "Columns", "Rows missing both", "Overlap"], together);
+  renderRecipe();
+}
+
+$("#add-reference").addEventListener("click", () => $("#reference").click());
+$("#reference").addEventListener("change", () => {
+  const files = [...$("#reference").files];
+  $("#reference").value = "";
+  if (!files.length) return;
+  run("Reading the reference file…", async () => {
+    const body = await (await send("/api/reference", { id: state.data.id, file: files })).json();
+    state.references = body.references;
+    state.cooked = null;
+    $("#reference-names").textContent = `Added: ${body.references.map((r) => r.name).join(", ")}`;
+    renderRecipe();
+    return "Reference file added. Use it with Look up or Check IDs in the recipe.";
+  });
+});
+
 function showCombine() {
   const { tables, shared_columns: shared, same_columns: same } = state.data;
   $("#combine").hidden = tables.length < 2;
+  state.use = new Set(tables.map((t) => t.name));
+  $("#use-files").replaceChildren(...tables.map((table) => {
+    const chip = element("button", table.name, "chip");
+    chip.type = "button";
+    chip.setAttribute("aria-pressed", "true");
+    chip.addEventListener("click", () => {
+      if (state.use.has(table.name) && state.use.size > 1) state.use.delete(table.name);
+      else state.use.add(table.name);
+      chip.setAttribute("aria-pressed", state.use.has(table.name));
+      state.cooked = null;
+      refresh();
+    });
+    return chip;
+  }));
   $("#combine-title").textContent = `${tables.length} files loaded`;
   $("#combine-hint").textContent = same
     ? "They all have the same columns, so stacking them may make sense."
@@ -335,7 +549,7 @@ function showCombine() {
     return chip;
   }));
   showJoinKeys();
-  $('#modes [data-mode="join"]').hidden = !pair;
+  $('#modes [data-mode="join"]').hidden = !pair || state.kind !== "tables";
   fillTable($("#files"), ["File", "Rows", "Columns", "Missing", "Duplicates"],
     tables.map((t) => [t.name, t.rows, t.columns, t.missing, t.duplicates]));
   setMode("separate");
@@ -397,13 +611,14 @@ $("#list-files").addEventListener("click", () => run("Asking Kaggle…", async (
   clearKaggleFiles();
   forget();
   const body = await (await send("/api/kaggle/files", kaggleFields())).json();
-  // Tables are picked to begin with; if there are none, everything is.
-  const tables = body.files.filter((file) => /\.(csv|tsv|xlsx|xlsm|xls)$/i.test(file.name));
+  // Files of the chosen kind are picked to begin with; if there are none, everything is.
+  const extensions = ACCEPT[state.kind].split(",");
+  const matching = body.files.filter((file) => extensions.includes(file.name.slice(file.name.lastIndexOf(".")).toLowerCase()));
   $("#kaggle-files").replaceChildren(...body.files.map((file) => {
     const chip = element("button", `${file.name} (${Math.ceil(file.size / 1024)} KB)`, "chip");
     chip.type = "button";
     chip.dataset.file = file.name;
-    chip.setAttribute("aria-pressed", !tables.length || tables.includes(file));
+    chip.setAttribute("aria-pressed", !matching.length || matching.includes(file));
     chip.addEventListener("click", () => {
       chip.setAttribute("aria-pressed", chip.getAttribute("aria-pressed") !== "true");
       forget();
@@ -429,18 +644,28 @@ function element(tag, text, className) {
   return node;
 }
 
-function settingControl(step, param, values) {
+function settingControl(key, step, param, values) {
   const label = element("label", param.label, "field");
-  const input = document.createElement(param.type === "choice" ? "select" : "input");
-  if (param.type === "choice") input.append(...param.choices.map((choice) => element("option", choice)));
-  else {
-    input.type = param.type;
+  let input;
+  if (param.type === "choice" || param.type === "table") {
+    input = document.createElement("select");
+    const choices = param.type === "choice" ? param.choices
+      : ["", ...(state.data?.tables || []).map((t) => t.name), ...state.references.map((r) => r.name)];
+    input.append(...choices.map((choice) => Object.assign(element("option", choice || "choose a file"), { value: choice })));
+  } else if (param.type === "lines") {
+    input = document.createElement("textarea");
+    input.rows = 3;
+  } else {
+    input = document.createElement("input");
+    input.type = param.type === "column" ? "text" : param.type;
+    if (param.type === "column") input.setAttribute("list", "columns");
     input.step = "any";
-    input.placeholder = param.placeholder || "";
   }
+  input.placeholder = param.placeholder || "";
   input.value = values[param.name];
   input.addEventListener("input", () => {
     values[param.name] = param.type === "number" ? Number(input.value) : input.value;
+    state.learned.delete(key); // different settings, so learn again
     state.cooked = null;
     refresh();
   });
@@ -448,23 +673,31 @@ function settingControl(step, param, values) {
   return label;
 }
 
-const isCustom = (key) => key.startsWith("custom:");
-const definition = (name) => STEPS.find((step) => step.name === name);
-let customCount = 0;
+const stepName = (key) => key.split("#")[0];
+const isCustom = (key) => stepName(key) === "custom";
+const definition = (name) => FAMILIES[family()].steps.find((step) => step.name === name);
+let stepCount = 0;
+const newKey = (name) => `${name}#${(stepCount += 1)}`;
 
 // A new built-in step goes before the first built-in that normally comes after it.
-function addStep(key, settings) {
+function addStep(name, settings, at = null) {
+  const key = newKey(name);
   state.chosen.set(key, settings);
-  let at = state.order.length;
-  if (!isCustom(key)) {
-    const next = state.order.findIndex((other) => !isCustom(other) && ORDER[other] > ORDER[key]);
-    if (next >= 0) at = next;
+  if (at === null) {
+    at = state.order.length;
+    if (name !== "custom") {
+      const { order } = FAMILIES[family()];
+      const next = state.order.findIndex((other) => !isCustom(other) && order[stepName(other)] > order[name]);
+      if (next >= 0) at = next;
+    }
   }
   state.order.splice(at, 0, key);
+  return key;
 }
 
 function removeStep(key) {
   state.chosen.delete(key);
+  state.learned.delete(key);
   state.order = state.order.filter((other) => other !== key);
 }
 
@@ -479,6 +712,7 @@ function iconButton(text, label, onClick, disabled = false) {
   button.type = "button";
   button.disabled = disabled;
   button.setAttribute("aria-label", label);
+  button.title = label;
   button.addEventListener("click", onClick);
   return button;
 }
@@ -495,7 +729,8 @@ function codeControl(settings) {
 }
 
 function renderRecipe() {
-  $$(".chip[data-name]").forEach((chip) => chip.setAttribute("aria-pressed", state.chosen.has(chip.dataset.name)));
+  const used = new Set(state.order.map(stepName));
+  $$(".chip[data-name]").forEach((chip) => chip.setAttribute("aria-pressed", used.has(chip.dataset.name)));
   $$(".group").forEach((group) => {
     const badge = group.querySelector(".badge");
     if (!badge) return;
@@ -506,16 +741,19 @@ function renderRecipe() {
 
   const items = state.order.map((key, index) => {
     const settings = state.chosen.get(key);
-    const step = isCustom(key) ? null : definition(key);
+    const step = isCustom(key) ? null : definition(stepName(key));
     const title = step ? step.label : settings.title;
     const item = document.createElement("li");
     const line = element("div", "", "line");
-    line.append(element("b", index + 1), element("span", title),
+    line.append(element("b", index + 1), element("span", title));
+    if (state.learned.has(key)) line.append(element("em", "saved values", "saved"));
+    line.append(
+      ...(step?.params.length ? [iconButton("＋", `Use ${title} again`, () => { addStep(step.name, defaults(step.name), index + 1); recipeChanged(); })] : []),
       iconButton("↑", `Move ${title} earlier`, () => moveStep(index, -1), index === 0),
       iconButton("↓", `Move ${title} later`, () => moveStep(index, 1), index === state.order.length - 1),
       iconButton("×", `Remove ${title}`, () => { removeStep(key); recipeChanged(); }));
     item.append(line);
-    const controls = step ? step.params.map((param) => settingControl(step, param, settings)) : [codeControl(settings)];
+    const controls = step ? step.params.map((param) => settingControl(key, step, param, settings)) : [codeControl(settings)];
     if (controls.length) {
       const box = element("div", "", "params");
       box.append(...controls);
@@ -532,11 +770,15 @@ function recipeChanged() {
   refresh();
 }
 
-const defaults = (name) => Object.fromEntries(definition(name).params.map((p) => [p.name, p.default]));
+const defaults = (name) => ({
+  ...Object.fromEntries(definition(name).params.map((p) => [p.name, p.default])),
+  ...KIND_STEPS[state.kind]?.[name],
+});
 
 $$(".chip[data-name]").forEach((chip) => chip.addEventListener("click", () => {
   const { name } = chip.dataset;
-  if (state.chosen.has(name)) removeStep(name);
+  const existing = state.order.filter((key) => stepName(key) === name);
+  if (existing.length) existing.forEach(removeStep);
   else addStep(name, defaults(name));
   animate(chip, { scale: [.92, 1], duration: 400, ease: "outBack" });
   recipeChanged();
@@ -545,12 +787,12 @@ $$(".chip[data-name]").forEach((chip) => chip.addEventListener("click", () => {
 $("#add-custom").addEventListener("click", () => {
   const code = $("#custom-code").value;
   if (!/def\s+clean\s*\(/.test(code)) return setStatus("Your code needs a function called clean(df).", true);
-  customCount += 1;
-  addStep(`custom:${customCount}`, { title: $("#custom-title").value.trim() || `My step ${customCount}`, code });
+  const mine = state.order.filter(isCustom).length + 1;
+  addStep("custom", { title: $("#custom-title").value.trim() || `My step ${mine}`, code });
   recipeChanged();
 });
 
-$("#clear").addEventListener("click", () => { state.chosen.clear(); state.order = []; recipeChanged(); });
+$("#clear").addEventListener("click", () => { state.chosen.clear(); state.learned.clear(); state.order = []; recipeChanged(); });
 $("#done").addEventListener("click", () => go(null));
 
 $("#apply-suggested").addEventListener("click", () => {
@@ -561,20 +803,87 @@ $("#apply-suggested").addEventListener("click", () => {
   reveal($$("#order > li"));
 });
 
+/* ---------- saved recipes ---------- */
+
+$("#load-recipe").addEventListener("click", () => $("#recipe-file").click());
+$("#recipe-file").addEventListener("change", async () => {
+  const [file] = $("#recipe-file").files;
+  if (!file) return;
+  try {
+    const recipe = JSON.parse(await file.text());
+    if (recipe.data_kitchen_recipe !== 1 || !Array.isArray(recipe.steps)) throw new Error("not a recipe");
+    const made = ["images", "text", "audio"].includes(recipe.kind) ? recipe.kind : "tables";
+    if (!state.kind) return setStatus("Choose a data type in Ingredients first.", true);
+    if (made !== family()) return setStatus(`This recipe is for ${made}.`, true);
+    const unknown = recipe.steps.filter((s) => s.name !== "custom" && !definition(s.name)).map((s) => s.name);
+    if (unknown.length) return setStatus(`The recipe has unknown steps: ${unknown.join(", ")}`, true);
+    const others = recipe.steps.filter((s) => s.name !== "custom" && !offered(s.name)).map((s) => definition(s.name).label);
+    if (others.length) return setStatus(`These steps do not apply to ${state.kind}: ${others.join(", ")}`, true);
+    state.chosen.clear();
+    state.learned.clear();
+    state.order = [];
+    recipe.steps.forEach((step) => {
+      const params = { ...step.params };
+      if (step.name === "drop_threshold") params.threshold *= 100;
+      const settings = step.name === "custom" ? { title: params.title || "My step", code: params.code || "" }
+        : { ...defaults(step.name), ...params };
+      const key = addStep(step.name, settings, state.order.length);
+      if (step.learned) state.learned.set(key, step.learned);
+    });
+    recipeChanged();
+    setStatus(recipe.steps.some((s) => s.name === "custom")
+      ? "Recipe loaded. It contains Python code: read it before cooking." : `Recipe loaded: ${recipe.steps.length} steps.`);
+  } catch (error) {
+    setStatus("That file is not a Data Kitchen recipe.", true);
+  } finally {
+    $("#recipe-file").value = "";
+  }
+});
+
+/* ---------- reviewing similar spellings ---------- */
+
+$("#find-spellings").addEventListener("click", () => {
+  if (!state.data) return setStatus("Load your data first.", true);
+  run("Comparing spellings…", async () => {
+    const wanted = $("#spelling-column").value.trim();
+    const body = await (await send("/api/spellings", { id: state.data.id, column: wanted, similarity: $("#spelling-similarity").value })).json();
+    $("#spelling-groups").replaceChildren(...body.groups.map((group) => {
+      const row = element("div", "", "spelling");
+      const merge = Object.assign(document.createElement("input"), { type: "checkbox", checked: true });
+      merge.setAttribute("aria-label", `Merge into ${group.to}`);
+      const to = Object.assign(document.createElement("input"), { type: "text", value: group.to });
+      to.setAttribute("aria-label", "Replace with");
+      const found = element("span", group.values.map(([value, count]) => `${value} (${count})`).join(", "), "muted small");
+      row.append(merge, to, found);
+      row.values = group.values.map(([value]) => value);
+      row.column = wanted;
+      return row;
+    }));
+    $("#merge-spellings").hidden = !body.groups.length;
+    return body.groups.length ? `${body.groups.length} groups found. Untick any that are different things.` : "No similar spellings found.";
+  });
+});
+
+$("#merge-spellings").addEventListener("click", () => {
+  const rows = $$("#spelling-groups .spelling").filter((row) => row.querySelector('input[type="checkbox"]').checked);
+  if (!rows.length) return setStatus("Tick at least one group.", true);
+  const mapping = rows.flatMap((row) => {
+    const to = row.querySelector('input[type="text"]').value.trim();
+    return row.values.filter((value) => value !== to && !value.includes("=>") && !value.includes("\n")).map((value) => `${value} => ${to}`);
+  }).join("\n");
+  if (!mapping) return setStatus("Those values are already the same.", true);
+  addStep("map_values", { column: rows[0].column, mapping });
+  $("#spelling-groups").replaceChildren();
+  $("#merge-spellings").hidden = true;
+  recipeChanged();
+  setStatus("Added to the recipe.");
+});
+
 $$("details.group").forEach((group) => group.addEventListener("toggle", () => {
   if (group.open) reveal([...group.querySelectorAll(".chip")], 25, 6);
 }));
 
-$("#search").addEventListener("input", () => {
-  const wanted = $("#search").value.trim().toLowerCase();
-  $$(`.group[data-family="${isImages() ? "images" : "tables"}"]`).forEach((group) => {
-    const chips = [...group.querySelectorAll(".chip[data-name]")];
-    if (!chips.length) return;
-    chips.forEach((chip) => { chip.hidden = !`${chip.textContent} ${chip.title}`.toLowerCase().includes(wanted); });
-    group.hidden = chips.every((chip) => chip.hidden);
-    group.open = Boolean(wanted); // collapsed again once the search is cleared
-  });
-});
+$("#search").addEventListener("input", () => filterSteps($("#search").value.trim().toLowerCase()));
 
 /* ---------- cooking ---------- */
 
@@ -603,14 +912,17 @@ async function cook() {
 
   const steps = state.order.map((key) => {
     const params = { ...state.chosen.get(key) };
-    if (key === "drop_threshold") params.threshold /= 100; // shown as a percentage
-    return [isCustom(key) ? "custom" : key, params];
+    if (stepName(key) === "drop_threshold") params.threshold /= 100; // shown as a percentage
+    const step = [stepName(key), params];
+    if (state.learned.has(key)) step.push(state.learned.get(key));
+    return step;
   });
   let result;
   try {
-    result = await (await send(isImages() ? "/api/images/process" : "/api/process", {
+    const url = { images: "/api/images/process", text: "/api/text/process", audio: "/api/audio/process", tables: "/api/process" }[family()];
+    result = await (await send(url, {
       id: data.id, steps: JSON.stringify(steps), mode: state.mode, key: $("#join-key").value, how: $("#join-how").value,
-      join_files: JSON.stringify([...state.joinFiles]),
+      join_files: JSON.stringify([...state.joinFiles]), use: isMedia() ? undefined : JSON.stringify([...state.use]),
     })).json();
   } catch (error) {
     stopCooking();
@@ -631,8 +943,8 @@ async function cook() {
   const reports = result.tables ? result.tables.map((table) => table.report) : [result.report];
   reports.forEach((report) => report.forEach((step) => {
     const total = totals.get(step.label) || { label: step.label, rows: 0, columns: 0, cells: 0, added: 0 };
-    total.added += step.added || 0;
-    total.rows += step.rows_removed;
+    total.added += (step.added || 0) + Math.max(0, -step.rows_removed);
+    total.rows += Math.max(0, step.rows_removed);
     total.columns += Math.max(0, step.columns_removed);
     total.cells += step.cells_changed;
     totals.set(step.label, total);
@@ -643,8 +955,8 @@ async function cook() {
     if (current !== cookRun) return;
     $("#title").textContent = step.label;
     const effect = [
-      step.rows && `${step.rows} ${result.tables ? "rows" : "images"} removed`,
-      step.added && `${step.added} images added`,
+      step.rows && `${step.rows} ${unitName()} removed`,
+      step.added && `${step.added} ${unitName()} added`,
       step.columns && `${step.columns} columns removed`,
       step.cells && `${step.cells} cells changed`,
     ].filter(Boolean).join(", ");
@@ -687,16 +999,30 @@ function statCards(values) {
   $("#stats").replaceChildren(...values.map(([label, before, after]) => {
     const card = element("div", "", "stat");
     const value = element("strong", "");
-    card.append(element("span", label, "muted small"), value, element("span", label === "Removed" ? "images" : `was ${before}`, "muted small"));
+    card.append(element("span", label, "muted small"), value, element("span", label === "Removed" ? unitName() : `was ${before}`, "muted small"));
     countTo(value, before, after);
     return card;
   }));
 }
 
-const reportLines = (report) => $("#report").replaceChildren(...report.map((step) => element("li",
-  step.added !== undefined
-    ? `${step.label}: removed ${step.rows_removed} images${step.added ? `, added ${step.added}` : ""}`
-    : `${step.label}: removed ${step.rows_removed} rows, ${step.columns_removed} columns, changed ${step.cells_changed} cells`)));
+const reportLines = (report) => $("#report").replaceChildren(...report.map((step) => {
+  if (step.note === "Applies to the download") return element("li", `${step.label}: applied to the download`);
+  const inText = [
+    step.rows_removed > 0 && `removed ${step.rows_removed} documents`,
+    step.rows_removed < 0 && `added ${-step.rows_removed} rows`,
+    step.columns_removed < 0 && `added ${plural(-step.columns_removed, "column")}`,
+    step.cells_changed && `changed ${plural(step.cells_changed, "cell")}`,
+  ].filter(Boolean).join(", ") || (step.note ? "" : "nothing to change");
+  const effect = isText() ? inText : step.added !== undefined
+    ? `removed ${step.rows_removed} ${unitName()}${step.added ? `, added ${step.added}` : ""}`
+    : step.rows_removed < 0 ? `added ${-step.rows_removed} rows, changed ${step.cells_changed} cells`
+      : `removed ${step.rows_removed} rows, ${step.columns_removed} columns, changed ${step.cells_changed} cells`;
+  const item = element("li", `${step.label}: ${effect}`);
+  if (step.note) item.append(element("strong", ` ${step.note}`, "note"));
+  return item;
+}));
+
+const classCount = (found) => Object.keys(found.classes).filter((name) => name !== "(no label)").length;
 
 function showImages() {
   const { data, cooked } = state;
@@ -707,12 +1033,14 @@ function showImages() {
   $("#download").textContent = "Download dataset ZIP";
   statCards([
     ["Images", before.images, after.images],
-    ["Classes", Object.keys(before.classes).length, Object.keys(after.classes).length],
+    ["Classes", classCount(before), classCount(after)],
     ["Sizes", before.sizes, after.sizes],
     ["Removed", 0, cooked.removed_count],
   ]);
+  const names = [...new Set([...Object.keys(before.classes), ...Object.keys(after.classes)])]; // renamed ones too
+  $("#class-counts").closest(".soft").hidden = !classCount(before) && !classCount(after);
   fillTable($("#class-counts"), ["Class", "Before", "After"],
-    Object.entries(before.classes).map(([name, count]) => [name, count, after.classes[name] || 0]));
+    names.map((name) => [name, before.classes[name] || 0, after.classes[name] || 0]));
   for (const group of ["originals", "cleaned", "removed"]) {
     $(`#shots-${group}`).replaceChildren(...cooked[group].map((shot) => {
       const figure = document.createElement("figure");
@@ -726,28 +1054,131 @@ function showImages() {
   }
   $("#removed-box").hidden = !cooked.removed.length;
   $("#removed-note").textContent = `${cooked.removed.length} of ${cooked.removed_count} shown; all are listed in removed.csv`;
-  $("#arrays-note").textContent = cooked.arrays
-    ? "The zip holds the images by split and class, manifest.csv, and dataset.npz (arrays ready to train on)."
-    : "The zip holds the images by split and class, and manifest.csv. Add the Resize step to also get a NumPy array file.";
+  const contents = [
+    `the images by split${cooked.detection || cooked.masks ? "" : " and class"}`,
+    cooked.detection && "YOLO and COCO box files",
+    cooked.masks && "the masks",
+    "manifest.csv",
+    cooked.arrays.length === 1 && `${cooked.arrays[0]} (arrays ready to train on)`,
+    cooked.arrays.length > 1 && `the arrays in ${cooked.arrays.length} parts`,
+  ].filter(Boolean);
+  $("#arrays-note").textContent = `The zip holds ${contents.join(", ")}.`
+    + (cooked.arrays.length ? "" : " Add the Resize step to also get array files.");
+  reportLines(cooked.report);
+}
+
+const SVG = "http://www.w3.org/2000/svg";
+
+// A row of bars as tall as the loudest sound in each slice of the clip.
+function waveform(peaks) {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", "0 0 100 40");
+  svg.setAttribute("preserveAspectRatio", "none");
+  svg.setAttribute("class", "wave");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG, "path");
+  path.setAttribute("d", peaks.map((peak, x) => {
+    const half = Math.max(0.4, peak / 100 * 19);
+    return `M${x + .5} ${20 - half}V${20 + half}`;
+  }).join(""));
+  svg.append(path);
+  return svg;
+}
+
+function showAudio() {
+  const { data, cooked } = state;
+  const { before, after } = cooked;
+  $("#served-summary").textContent = data.keeps_raw
+    ? `${data.name}: your originals are untouched; the cleaned copy is in the zip.`
+    : `${data.name}: the Kaggle originals have been deleted. To change the recipe, load the dataset again.`;
+  $("#download").textContent = "Download dataset ZIP";
+  statCards([
+    ["Clips", before.clips, after.clips],
+    ["Classes", classCount(before), classCount(after)],
+    ["Minutes", before.minutes, after.minutes],
+    ["Removed", 0, cooked.removed_count],
+  ]);
+  const names = [...new Set([...Object.keys(before.classes), ...Object.keys(after.classes)])];
+  $("#audio-classes-box").hidden = !classCount(before) && !classCount(after);
+  fillTable($("#audio-classes"), ["Class", "Before", "After"],
+    names.map((name) => [name, before.classes[name] || 0, after.classes[name] || 0]));
+  for (const group of ["originals", "cleaned", "removed"]) {
+    $(`#clips-${group}`).replaceChildren(...cooked[group].map((clip) => {
+      const figure = document.createElement("figure");
+      figure.title = clip.name;
+      figure.append(waveform(clip.peaks));
+      if (clip.src) {
+        const player = document.createElement("audio");
+        player.controls = true;
+        player.preload = "none";
+        player.src = clip.src;
+        figure.append(player);
+      }
+      figure.append(element("figcaption", `${clip.name}${clip.seconds ? ` · ${clip.seconds} s` : ""}${clip.caption ? ` · ${clip.caption}` : ""}`, "muted small"));
+      return figure;
+    }));
+  }
+  $("#audio-removed-box").hidden = !cooked.removed.length;
+  $("#audio-removed-note").textContent = `${cooked.removed.length} of ${cooked.removed_count} shown; all are listed in removed.csv`;
+  const contents = [
+    `the clips by split and class, as ${cooked.format}`,
+    "manifest.csv and removed.csv",
+    cooked.arrays.length === 1 && `${cooked.arrays[0]} (arrays ready to train on)`,
+    cooked.arrays.length > 1 && `the arrays in ${cooked.arrays.length} parts`,
+  ].filter(Boolean);
+  $("#audio-note").textContent = `The zip holds ${contents.join(", ")}.`
+    + (cooked.arrays.length ? "" : " Add Mel spectrograms, MFCCs or Waveform arrays to also get array files.");
+  reportLines(cooked.report);
+}
+
+function showTextResult() {
+  const { data, cooked } = state;
+  const { before, after } = cooked;
+  $("#served-summary").textContent = data.keeps_raw
+    ? `${data.name}: the original beside the cleaned version.`
+    : `${data.name}: only the cleaned version will be saved. The original shown here is a temporary preview.`;
+  const splits = Object.entries(cooked.splits);
+  if (splits.length) $("#served-summary").textContent += ` Split: ${splits.map(([name, count]) => `${count} ${name}`).join(", ")}.`;
+  $("#download").textContent = "Download";
+  statCards([["Documents", before.documents, after.documents], ["Words", before.words, after.words],
+    ["Different words", before.vocabulary, after.vocabulary], ["Removed", 0, cooked.removed_count]]);
+  for (const [kind, total] of [["raw", before.documents], ["cleaned", after.documents]]) {
+    fillTable($(`#${kind}-table`), cooked[kind].columns, cooked[kind].rows);
+    $(`#${kind}-table`).parentElement.scrollTo(0, 0);
+    $(`#${kind}-note`).textContent = `${cooked[kind].rows.length} of ${total} documents`;
+  }
+  const names = [...new Set([...Object.keys(before.classes), ...Object.keys(after.classes)])];
+  $("#text-classes-box").hidden = !classCount(before) && !classCount(after);
+  fillTable($("#text-classes"), ["Class", "Before", "After"],
+    names.map((name) => [name, before.classes[name] || 0, after.classes[name] || 0]));
+  $("#text-removed-box").hidden = !cooked.removed_count;
+  $("#text-removed-note").textContent = `${cooked.removed.rows.length} of ${cooked.removed_count} shown`;
+  fillTable($("#text-removed"), cooked.removed.columns, cooked.removed.rows);
   reportLines(cooked.report);
 }
 
 function showResult() {
   const { data, cooked } = state;
-  const images = !cooked.tables;
-  $("#images-view").hidden = !images;
-  $("#mongo-images").hidden = !images;
-  $("#tables-view").hidden = $("#profile-box").hidden = images;
-  if (images) {
+  const media = isMedia();
+  $("#images-view").hidden = !isImages();
+  $("#audio-view").hidden = !isAudio();
+  $("#mongo-images").hidden = !media;
+  $("#text-view").hidden = !isText();
+  $("#tables-view").hidden = media;
+  $("#tables-view").classList.toggle("texts", isText());
+  $("#profile-box").hidden = media || isText();
+  $("#format-field").hidden = media;
+  $("#by-split-field").hidden = media || !(isText() ? Object.keys(cooked.splits).length : cooked.tables.some((t) => Object.keys(t.splits).length));
+  if (media || isText()) {
     $("#picker").hidden = true;
-    return showImages();
+    return isImages() ? showImages() : isAudio() ? showAudio() : showTextResult();
   }
   const table = cooked.tables[state.shown];
   const many = cooked.tables.length > 1;
   $("#served-summary").textContent = data.keeps_raw
     ? `${table.name}: the original beside the cleaned version.`
     : `${table.name}: only the cleaned version will be saved. The original shown here is a temporary preview.`;
-  $("#download").textContent = many ? `Download all ${cooked.tables.length} as ZIP` : "Download CSV";
+  $("#download").textContent = many ? `Download all ${cooked.tables.length}` : "Download";
 
   $("#picker").hidden = !many;
   $("#picker").replaceChildren(...cooked.tables.map((item, index) => {
@@ -767,6 +1198,8 @@ function showResult() {
     $(`#${kind}-note`).textContent = `${table[kind].rows.length} of ${total} rows`;
   }
   reportLines(table.report);
+  const splits = Object.entries(table.splits);
+  if (splits.length) $("#served-summary").textContent += ` Split: ${splits.map(([name, count]) => `${count} ${name}`).join(", ")}.`;
   fillTable($("#profile"), ["Column", "Looks like", "Missing", "Unique", "Example"],
     table.profile.map((c) => [c.name, c.type, c.missing, c.unique, c.example]));
 }
@@ -790,14 +1223,28 @@ $("#save").addEventListener("click", () => run("Saving…", async () => {
 }));
 
 $("#download").addEventListener("click", () => run("Preparing your download…", async () => {
-  const response = await send("/api/download", { id: state.data.id });
+  await saveFile("/api/download", {
+    id: state.data.id, format: $("#format").value, by_split: !$("#by-split-field").hidden && $("#by-split").checked ? "yes" : "no",
+  }, "cleaned.csv");
+}));
+
+$("#download-removed").addEventListener("click", () => run("Preparing your download…", async () => {
+  await saveFile("/api/download", { id: state.data.id, format: $("#format").value, what: "removed" }, "removed.csv");
+}));
+
+$("#save-recipe").addEventListener("click", () => run("Preparing the recipe…", async () => {
+  await saveFile("/api/recipe", { id: state.data.id }, "recipe.json");
+}));
+
+async function saveFile(url, fields, fallback) {
+  const response = await send(url, fields);
   const link = document.createElement("a");
   link.href = URL.createObjectURL(await response.blob());
   const named = response.headers.get("Content-Disposition")?.match(/filename="?([^";]+)/);
-  link.download = named ? named[1] : "cleaned.csv";
+  link.download = named ? named[1] : fallback;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-}));
+}
 
 /* ---------- start ---------- */
 

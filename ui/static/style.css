@@ -131,6 +131,11 @@ th, td { text-align: left; padding: 7px 10px; white-space: nowrap; }
 th { position: sticky; top: 0; background: var(--bg); color: var(--muted); font-weight: 500; }
 tr:nth-child(even) td { background: var(--softer); }
 td.null { color: var(--accent); font-style: italic; }
+.texts td { white-space: pre-wrap; overflow-wrap: anywhere; vertical-align: top; min-width: 90px; }
+.texts td:first-child { min-width: 220px; }
+#text-view > * { margin-bottom: 14px; }
+#text-removed-box .btn { margin-top: 10px; }
+#unit-row { max-width: 320px; }
 .pantry { margin-top: 14px; }
 .pantry p { margin-bottom: 12px; }
 
@@ -161,7 +166,26 @@ textarea:focus-visible { outline: none; border-color: var(--accent); }
 #images-view > * { margin-bottom: 14px; }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 12px; }
 .shots img { display: block; width: 100%; aspect-ratio: 1; object-fit: contain; border-radius: 14px; background: var(--soft); }
+.clips { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 14px; }
+.clips figure { margin: 0; min-width: 0; }
+.clips audio { display: block; width: 100%; height: 34px; margin-top: 6px; }
+.clips figcaption { margin-top: 4px; font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere; }
+.wave { display: block; width: 100%; height: 56px; border-radius: 12px; background: var(--soft); }
+.wave path { stroke: var(--accent); stroke-width: .8; stroke-linecap: round; fill: none; }
 .shots figcaption { margin-top: 4px; font-size: 11.5px; line-height: 1.3; overflow-wrap: anywhere; }
+
+#order .saved { font-style: normal; font-size: 11px; color: var(--accent); }
+#report .note { font-weight: 500; color: var(--accent); }
+.downloads { align-items: flex-end; }
+.downloads .field { margin-bottom: 0; }
+.downloads select { min-width: 170px; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 13px; padding-bottom: 11px; }
+.check input, .spelling input[type="checkbox"] { accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
+.spelling { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; margin: 12px 0; }
+.spelling span { grid-column: 2; overflow-wrap: anywhere; }
+#spellings > p, #spellings .btn { margin-bottom: 10px; }
+#together-box .table-wrap { max-height: 200px; }
+#reference-row { align-items: center; margin-bottom: 0; }
 
 /* ---------- the cube's voice, and the fixed corners ---------- */
 #say { position: fixed; left: 50%; top: calc(50% + var(--say, 130px)); translate: -50% 0; z-index: 4; width: max-content; max-width: 92vw; text-align: center; pointer-events: none; transition: opacity .5s; }
