@@ -261,7 +261,7 @@ class ApiTests(unittest.TestCase):
                          [("Local", 3, 2), ("Cloud", 3, 2)])
 
     def test_kaggle_raw_data_is_not_saved(self):
-        def fake(handle, file, folder, username, key):
+        def fake(handle, file, folder, username, key, **options):
             frame().to_csv(f"{folder}/x.csv", index=False)
 
         with mock.patch("ui.app.fetch", fake):

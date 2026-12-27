@@ -191,6 +191,9 @@ function setStatus(message, isError = false) {
 }
 $("#status").addEventListener("click", () => setStatus(""));
 
+// On a shared server, running your own Python is for the owner only.
+const OWNER = document.body.dataset.owner === "1";
+
 async function send(url, fields) {
   const form = new FormData();
   Object.entries(fields).forEach(([name, value]) => {
@@ -199,6 +202,7 @@ async function send(url, fields) {
     else form.set(name, value);
   });
   const response = await fetch(url, { method: "POST", body: form, headers: { "X-Data-Kitchen": "1" } });
+  if (response.status === 401) { location.href = "/login"; throw new Error("Please sign in again"); }
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
     const error = new Error(body.error || `Request failed (${response.status})`);
@@ -314,7 +318,7 @@ function filterSteps(wanted = "") {
       chip.hidden = !offered(chip.dataset.name) || !`${chip.textContent} ${chip.title}`.toLowerCase().includes(wanted);
     });
     // Your own step is plain pandas, so text can use it too.
-    let hidden = !state.kind || (group.dataset.family !== family() && !(group.id === "custom" && isText()));
+    let hidden = !state.kind || (group.id === "custom" && !OWNER) || (group.dataset.family !== family() && !(group.id === "custom" && isText()));
     if (chips.length) hidden ||= chips.every((chip) => chip.hidden);
     if (group.id === "spellings") hidden ||= state.kind !== "tables";
     group.hidden = hidden;
@@ -1204,7 +1208,11 @@ function showResult() {
     table.profile.map((c) => [c.name, c.type, c.missing, c.unique, c.example]));
 }
 
-const mongoFields = () => ({ local_uri: $("#local-uri").value, cloud_uri: $("#cloud-uri").value });
+const mongoFields = () => ({ local_uri: $("#local-uri")?.value ?? "", cloud_uri: $("#cloud-uri").value });
+$("#sign-out")?.addEventListener("click", async () => {
+  await send("/api/auth/logout", {}).catch(() => {});
+  location.href = "/login";
+});
 
 function describeTargets(results, success) {
   const message = results.map((r) => `${r.target}: ${r.ok ? success(r) : r.error}`).join(" | ");

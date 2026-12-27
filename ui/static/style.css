@@ -203,6 +203,8 @@ body.focused #say, body.focused #hit { opacity: 0; visibility: hidden; }
 [data-theme="light"] .brand { mix-blend-mode: darken; }
 .tools { position: fixed; right: 28px; top: 22px; z-index: 6; display: flex; gap: 10px; }
 .tools button { padding: 8px 18px; border-radius: 99px; background: var(--soft); font-size: 13px; transition: opacity .4s; }
+.tools .pill { padding: 8px 18px; border-radius: 99px; background: var(--soft); font-size: 13px; text-decoration: none; color: inherit; }
+.tools .account { padding: 8px 4px; font-size: 13px; color: var(--muted); max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 body:not(.focused) #home { opacity: 0; visibility: hidden; }
 
 #loader { position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 20; overflow: hidden; }

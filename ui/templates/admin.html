@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Data Kitchen: people</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo-light.png') }}">
+  <script>
+    let saved;
+    try { saved = localStorage.getItem("theme"); } catch (e) {}
+    document.documentElement.dataset.theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+</head>
+<body>
+  <main class="card wide">
+    <div class="top">
+      <div><h1>People</h1><p class="muted small">Signed in as {{ email }}. Approve who may use this server.</p></div>
+      <a href="/">Back to Data Kitchen</a>
+    </div>
+    <p id="msg" role="status"></p>
+    <table>
+      <thead><tr><th>Name</th><th>Email</th><th>Status</th><th>Asked</th><th>Last in</th><th></th></tr></thead>
+      <tbody id="people"></tbody>
+    </table>
+  </main>
+  <script src="{{ url_for('static', filename='auth.js') }}"></script>
+</body>
+</html>

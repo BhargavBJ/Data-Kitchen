@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import re
 import secrets
 import shutil
@@ -26,16 +27,19 @@ from engine.profile import missing_together, profile
 from engine.tables import KINDS, MAX_TABLES, clean_tables, combine, load_tables, shared_columns, unpack
 from ingestion import annotations, text_documents
 from ingestion.kaggle_ingestion import fetch, list_files, parse_handle, verify_key
+from ui import auth
 
 PREVIEW_ROWS = 100
-KEPT_RESULTS = 5
+KEPT_RESULTS = int(os.getenv("DATA_KITCHEN_KEPT_RESULTS", "5"))
+PER_USER_RESULTS = 3   # on a shared server, so one person cannot fill the memory
 IMAGE_DOWNLOAD_LIMIT = AUDIO_DOWNLOAD_LIMIT = 1024 * 1024 * 1024
 # Files that can come with a set of images: labels, boxes and class names.
 SIDE_FILES = (".zip", ".json", ".jsonl", ".xml", ".yaml", ".yml", ".names", ".labels", ".tsv")
 RESULTS = OrderedDict()  # id -> cooked dataset, in memory only
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 500 * 1024 * 1024
+UPLOAD_MB = 500
+app.config["MAX_CONTENT_LENGTH"] = UPLOAD_MB * 1024 * 1024
 app.config["MAX_FORM_PARTS"] = 40000
 app.config["MAX_FORM_MEMORY_SIZE"] = 50 * 1024 * 1024  # a saved recipe can carry learned values
 app.config["TRUSTED_HOSTS"] = ["localhost", "127.0.0.1"]
@@ -48,6 +52,9 @@ def block_cross_site_posts():
         abort(403)
 
 
+auth.init_app(app)  # sign-in, only when hosted (DATA_KITCHEN_HOSTED=1); a no-op on your own computer
+
+
 @app.errorhandler(ValueError)
 @app.errorhandler(KeyError)
 @app.errorhandler(TypeError)
@@ -58,11 +65,16 @@ def bad_input(error):
 
 @app.errorhandler(413)
 def too_large(error):
-    return jsonify(error="The upload is larger than 500 MB"), 413
+    return jsonify(error=f"The upload is larger than {app.config['MAX_CONTENT_LENGTH'] // (1024 * 1024)} MB"), 413
 
 
 def field(name):
     return request.form.get(name, "").strip()
+
+
+def server_key():
+    """Whether the Kaggle key in .env may be used. On a hosted server it never is: everyone brings their own."""
+    return not auth.hosted()
 
 
 def save_uploads(folder):
@@ -100,7 +112,7 @@ def gather(folder, limit=None):
     options = {"limit": limit} if limit else {}
     # No files named means the whole dataset.
     for file in json.loads(field("kaggle_files") or "[]")[:MAX_TABLES] or [""]:
-        fetch(handle, file, folder, field("username"), field("key"), **options)
+        fetch(handle, file, folder, field("username"), field("key"), environment=server_key(), **options)
     return handle.split("/")[1], False
 
 
@@ -130,18 +142,27 @@ def table(df, limit=PREVIEW_ROWS):
     }
 
 
+def owned(result):
+    return result is not None and (not auth.hosted() or result.get("owner") == auth.email())
+
+
 def stored_result(cooked=True, kind="tables"):
     result = RESULTS.get(field("id"))
-    if result is None or result["kind"] != kind or (cooked and result["cleaned"] is None):
+    if not owned(result) or result["kind"] != kind or (cooked and result["cleaned"] is None):
         abort(app.make_response((jsonify(error="This session has expired. Load your dataset again."), 410)))
     return result
 
 
 def remember(entry):
     result_id = secrets.token_urlsafe(12)
+    entry["owner"] = auth.email()
     RESULTS[result_id] = entry
     while len(RESULTS) > KEPT_RESULTS:
         RESULTS.popitem(last=False)  # its temporary folder is deleted with it
+    if auth.hosted():
+        mine = [key for key, other in RESULTS.items() if other.get("owner") == entry["owner"]]
+        for key in mine[:-PER_USER_RESULTS]:
+            del RESULTS[key]
     return result_id
 
 
@@ -171,18 +192,18 @@ def index():
                            audio_groups=audio_groups, accept=accept, count=len(ALGORITHMS),
                            image_count=len(images.STEPS), text_count=len(text_steps.ALGORITHMS),
                            audio_count=len(audio_steps.STEPS),
-                           kind_steps=KIND_STEPS)
+                           kind_steps=KIND_STEPS, **auth.page_context())
 
 
 @app.post("/api/kaggle/files")
 def kaggle_files():
     handle = parse_handle(field("kaggle"))
-    return jsonify(handle=handle, files=list_files(handle, field("username"), field("key")))
+    return jsonify(handle=handle, files=list_files(handle, field("username"), field("key"), server_key()))
 
 
 @app.post("/api/kaggle/verify")
 def kaggle_verify():
-    verify_key(field("username"), field("key"))
+    verify_key(field("username"), field("key"), server_key())
     return jsonify(ok=True)
 
 
@@ -582,7 +603,8 @@ def process():
 
 
 def kind_of_result():
-    return RESULTS.get(field("id"), {}).get("kind") or "tables"
+    result = RESULTS.get(field("id"))
+    return result["kind"] if owned(result) else "tables"
 
 
 @app.post("/api/recipe")
@@ -610,6 +632,17 @@ def download():
 
 
 def mongo_targets():
+    if auth.hosted() and not auth.is_admin():
+        # Everyone else saves to their own Atlas database. Only a cloud link: a plain host and port would
+        # let this server be pointed at machines on its own network.
+        link = field("cloud_uri")
+        if field("local_uri"):
+            raise ValueError("A local link only works on your own computer. Paste your mongodb+srv:// cloud link instead.")
+        if not link:
+            raise ValueError("Enter your own MongoDB cloud link (mongodb+srv://...). This server has no database of its own for you.")
+        if not link.lower().startswith("mongodb+srv://"):
+            raise ValueError("Only mongodb+srv:// cloud links are accepted here")
+        return [("Cloud", link)]
     targets = [(label, field(name)) for label, name in (("Local", "local_uri"), ("Cloud", "cloud_uri")) if field(name)]
     return targets or [("Default (.env)", MONGO_URI)]
 

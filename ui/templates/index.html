@@ -14,7 +14,7 @@
   </script>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
-<body>
+<body data-hosted="{{ 1 if hosted else 0 }}" data-owner="{{ 1 if admin else 0 }}">
   <div class="light" id="l1"></div><div class="light" id="l2"></div><div class="light" id="l3"></div>
   <div id="loader" hidden><i></i></div>
   <canvas id="embers" aria-hidden="true"></canvas>
@@ -61,7 +61,7 @@
               <summary>Kaggle API key (optional)</summary>
               <p class="muted small">Public datasets work without one. Create a token at
                 <a href="https://www.kaggle.com/settings" target="_blank" rel="noopener">kaggle.com/settings</a>.
-                It is sent only to Kaggle and never stored.</p>
+                It is sent only to Kaggle and never stored.{% if hosted %} This server has no Kaggle key of its own, so use yours.{% endif %}</p>
               <label class="field">Username <input type="text" id="username" autocomplete="off"></label>
               <label class="field">API key or token <input type="password" id="key" autocomplete="off"></label>
               <button type="button" class="btn" id="verify-key">Test key</button>
@@ -262,9 +262,9 @@
           <details class="group" id="profile-box"><summary>Column details of the original</summary><div class="table-wrap"><table id="profile"></table></div></details>
           <div class="soft pantry">
             <strong>Store in the pantry (MongoDB)</strong>
-            <p class="muted small">Fill either or both links. Leave them empty to use the setting in .env.<span id="mongo-images" hidden> For images and audio, the labels and measurements are stored; the files stay in the zip.</span></p>
+            <p class="muted small">{% if hosted and not admin %}Paste your own MongoDB Atlas link (mongodb+srv://...). It is used for this save only and never stored.{% else %}Fill either or both links. Leave them empty to use the setting in .env.{% endif %}<span id="mongo-images" hidden> For images and audio, the labels and measurements are stored; the files stay in the zip.</span></p>
             <div class="two">
-              <label class="field">Local link <input type="text" id="local-uri" placeholder="mongodb://localhost:27017" autocomplete="off"></label>
+              {% if not hosted or admin %}<label class="field">Local link <input type="text" id="local-uri" placeholder="mongodb://localhost:27017" autocomplete="off"></label>{% endif %}
               <label class="field">Cloud link <input type="password" id="cloud-uri" placeholder="mongodb+srv://user:password@cluster/..." autocomplete="off"></label>
             </div>
             <label class="field">Collection (optional) <input type="text" id="collection" placeholder="default from .env"></label>
@@ -289,6 +289,11 @@
   </div>
   <div class="tools">
     <button type="button" id="home">← Back to the kitchen</button>
+    {% if hosted %}
+    <span class="account" title="{{ email }}">{{ email }}</span>
+    {% if admin %}<a href="/admin" class="pill">People</a>{% endif %}
+    <button type="button" id="sign-out">Sign out</button>
+    {% endif %}
     <button type="button" id="theme-toggle"><span class="only-light">Dark</span><span class="only-dark">Light</span></button>
   </div>
   <p id="status" role="status" hidden></p>

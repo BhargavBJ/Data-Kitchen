@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Data Kitchen: sign in</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo-light.png') }}">
+  <script>
+    let saved;
+    try { saved = localStorage.getItem("theme"); } catch (e) {}
+    document.documentElement.dataset.theme = saved || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  </script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+</head>
+<body>
+  <main class="card">
+    <img class="only-dark" src="{{ url_for('static', filename='logo-dark.png') }}" alt="">
+    <img class="only-light" src="{{ url_for('static', filename='logo-light.png') }}" alt="">
+    <h1 id="heading">Sign in</h1>
+    <p class="muted small">Data Kitchen is invite-only. Ask for access and the owner will approve you.</p>
+
+    <form id="signin">
+      <label>Email <input type="email" id="email" autocomplete="username" required></label>
+      <label>Password <input type="password" id="password" autocomplete="current-password" required></label>
+      <button class="main" type="submit">Sign in</button>
+    </form>
+
+    <form id="signup" hidden>
+      <label>Name (optional) <input type="text" id="name" maxlength="80" autocomplete="name"></label>
+      <label>Email <input type="email" id="email2" autocomplete="username" required></label>
+      <label>Password (at least 10 characters) <input type="password" id="password2" minlength="10" autocomplete="new-password" required></label>
+      <button class="main" type="submit">Ask for access</button>
+    </form>
+
+    <p id="msg" role="status"></p>
+    <p class="switch small muted">
+      <span id="to-signup"><button type="button">No account yet? Ask for access</button></span>
+      <span id="to-signin" hidden><button type="button">Back to sign in</button></span>
+    </p>
+  </main>
+  <script src="{{ url_for('static', filename='auth.js') }}"></script>
+</body>
+</html>

@@ -20,8 +20,9 @@ def execute(df: pd.DataFrame, code: str = "") -> pd.DataFrame:
         raise ValueError("Custom code is switched off (DATA_KITCHEN_CUSTOM_CODE=0)")
     if not code.strip():
         raise ValueError("the code is empty")
-    # Keep connection strings and keys out of the child's environment.
-    environment = {k: v for k, v in os.environ.items() if not k.startswith(("MONGO", "KAGGLE"))}
+    # Keep connection strings, keys and the server's secrets out of the child's environment.
+    environment = {k: v for k, v in os.environ.items()
+                   if not k.startswith(("MONGO", "KAGGLE", "SECRET", "ADMIN", "HF_", "GOOGLE", "DATA_KITCHEN"))}
 
     with tempfile.TemporaryDirectory() as folder:
         folder = Path(folder)
