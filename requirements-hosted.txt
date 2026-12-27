@@ -1,0 +1,5 @@
+# What the hosted server installs: the app, a production web server, and HDF5 export.
+# Not included: torch and torchvision (large; the image "model checks" say so when they are missing).
+-r requirements.txt
+gunicorn
+h5py
